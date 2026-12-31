@@ -31,13 +31,26 @@ const PLAN_ITEM_STYLES: Record<CarePlanItemStatus, string> = {
 };
 
 const DIMENSION_BADGE_STYLES: Record<Dimension, string> = {
-  EDUCATION: 'bg-sky-50 text-sky-700 ring-sky-200',
-  SOCIAL: 'bg-violet-50 text-violet-700 ring-violet-200',
-  LIVELIHOOD: 'bg-amber-50 text-amber-700 ring-amber-200',
-  HEALTH: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  EDUCATION: 'bg-[#3CA4EE]/12 text-[#026AA7] ring-[#3CA4EE]/30',
+  SOCIAL: 'bg-[#F7CE4A]/25 text-[#8A5A00] ring-[#F7CE4A]/50',
+  LIVELIHOOD: 'bg-[#E26A00]/12 text-[#B85200] ring-[#E26A00]/30',
+  HEALTH: 'bg-[#3BAB80]/12 text-[#008D59] ring-[#3BAB80]/30',
 };
 
-export function RiskBadge({ level }: { level: RiskLevel }) {
+export function RiskBadge({
+  level,
+  assessed = true,
+}: {
+  level: RiskLevel;
+  assessed?: boolean;
+}) {
+  if (!assessed) {
+    return (
+      <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-700 ring-1 ring-inset ring-sky-200">
+        รอประเมินรอบแรก
+      </span>
+    );
+  }
   return (
     <span
       className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${RISK_STYLES[level]}`}
@@ -79,7 +92,7 @@ export function DimensionBadge({ dimension }: { dimension: Dimension }) {
 
 export function RoleBadge({ role }: { role: UserRole }) {
   return (
-    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800 ring-1 ring-inset ring-teal-200">
+    <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[#3BAB80]/12 px-2.5 py-0.5 text-xs font-medium text-[#008D59] ring-1 ring-inset ring-[#3BAB80]/30">
       {ROLE_LABELS[role]}
     </span>
   );

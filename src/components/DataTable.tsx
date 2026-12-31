@@ -31,6 +31,9 @@ export interface DataTableProps<T> {
   pageSizeOptions?: number[];
   compact?: boolean;
   exportFilename?: string;
+  hidePagination?: boolean;
+  footer?: ReactNode;
+  verticalAlign?: 'top' | 'middle';
 }
 
 export function paginateRows<T>(
@@ -111,6 +114,9 @@ export function DataTable<T>({
   pageSizeOptions = [10, 25, 50],
   compact = false,
   exportFilename,
+  hidePagination = false,
+  footer,
+  verticalAlign = 'top',
 }: DataTableProps<T>) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -135,8 +141,17 @@ export function DataTable<T>({
   }, [query, pageSize, data.length, sortKey, sortDir]);
 
   const { items, currentPage, totalPages, startIndex, endIndex } = useMemo(
-    () => paginateRows(sorted, page, pageSize),
-    [sorted, page, pageSize],
+    () =>
+      hidePagination
+        ? {
+            items: sorted,
+            currentPage: 1,
+            totalPages: 1,
+            startIndex: sorted.length === 0 ? 0 : 1,
+            endIndex: sorted.length,
+          }
+        : paginateRows(sorted, page, pageSize),
+    [sorted, page, pageSize, hidePagination],
   );
 
   const canExport = Boolean(exportFilename && columns.some((c) => c.csvValue));
@@ -161,7 +176,10 @@ export function DataTable<T>({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${exportFilename}.csv`;
+    // BUG-V2-010: Prevent duplicate .csv.csv extension if caller already includes .csv
+    link.download = exportFilename.toLowerCase().endsWith('.csv')
+      ? exportFilename
+      : `${exportFilename}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -251,7 +269,9 @@ export function DataTable<T>({
                   {columns.map((col) => (
                     <td
                       key={col.key}
-                      className={`${cellPad} align-top ${col.cellClassName || ''}`}
+                      className={`${cellPad} ${
+                        verticalAlign === 'middle' ? 'align-middle' : 'align-top'
+                      } ${col.cellClassName || ''}`}
                     >
                       {col.render(row)}
                     </td>
@@ -263,7 +283,7 @@ export function DataTable<T>({
         </div>
       )}
 
-      {sorted.length > 0 && (
+      {!hidePagination && sorted.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/40 px-4 py-2.5 text-xs text-slate-600">
           <div className="flex items-center gap-2">
             <span>
@@ -312,6 +332,8 @@ export function DataTable<T>({
           </div>
         </div>
       )}
+
+      {footer}
     </div>
   );
 }

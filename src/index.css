@@ -1,15 +1,27 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Noto Sans Thai", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --color-brand-50: #f0fdfa;
-  --color-brand-100: #ccfbf1;
-  --color-brand-500: #14b8a6;
-  --color-brand-600: #0d9488;
-  --color-brand-700: #0f766e;
-  --color-brand-900: #134e4a;
-  --color-warm-500: #f59e0b;
-  --color-warm-600: #d97706;
+  --font-sans: "Kanit", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Official TermTem (termtem.be1digital.co.th) Design Tokens */
+  --color-tt-mint: #31b392;
+  --color-tt-emerald: #008d59;
+  --color-tt-green: #3bab80;
+  --color-tt-border-accent: #3ba184;
+  --color-tt-footer: #29977b;
+  --color-tt-orange: #e26a00;
+  --color-tt-gold: #f7ce4a;
+  --color-tt-surface-alt: #f3f5fa;
+
+  /* Brand scale aligned with official emerald-mint primary */
+  --color-brand-50: #edf9f4;
+  --color-brand-100: #d1f2e4;
+  --color-brand-500: #3bab80;
+  --color-brand-600: #29977b;
+  --color-brand-700: #008d59;
+  --color-brand-900: #064e3b;
+  --color-warm-500: #f7ce4a;
+  --color-warm-600: #e26a00;
 }
 
 html {
@@ -18,4 +30,61 @@ html {
 
 body {
   font-family: var(--font-sans);
+  color: #1e293b;
+}
+
+/* Official TermTem Landing & Surface Utilities */
+.tt-hero-gradient {
+  background: linear-gradient(270deg, #31b392 0%, #008d59 138.33%);
+}
+
+.tt-divider-gradient {
+  background: linear-gradient(91deg, #3bab80 0.56%, #e26a00 163.65%);
+}
+
+.tt-card-wash {
+  background: linear-gradient(
+    91deg,
+    rgba(39, 149, 122, 0.12) 0.56%,
+    rgba(226, 106, 0, 0.1) 101.08%
+  );
+}
+
+.tt-card-shadow {
+  box-shadow: 0 0 12px rgba(67, 137, 117, 0.15);
+}
+
+.tt-pill-tag {
+  background-color: rgba(59, 171, 128, 0.1);
+  color: #3bab80;
+}
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .tt-card-shadow {
+    box-shadow: none !important;
+  }
 }

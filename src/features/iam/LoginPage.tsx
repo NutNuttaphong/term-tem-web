@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
-import { AlertCircle, HeartHandshake, Lock, Mail } from 'lucide-react';
+import { AlertCircle, Lock, Mail } from 'lucide-react';
+import { TermTemLogo } from '../../components/TermTemLogo';
 import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
 import { ApiError } from '../../api/client';
@@ -65,22 +66,20 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-teal-50 via-slate-50 to-amber-50/40 p-4">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200/80 bg-white p-7 shadow-xl shadow-slate-900/5 sm:p-8">
-        <div className="mb-6 text-center">
-          <Link
-            to="/iam/landing"
-            className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-sm"
-          >
-            <HeartHandshake className="h-6 w-6" />
+    <div className="flex min-h-screen items-center justify-center bg-[#F3F5FA] p-4">
+      <div className="tt-card-shadow w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
+        <div className="tt-hero-gradient px-7 py-6 text-center text-white">
+          <Link to="/iam/landing" className="inline-block">
+            <TermTemLogo variant="card" className="px-4 py-3" />
           </Link>
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="mt-3 text-2xl font-bold">
             เข้าสู่ระบบเติมเต็ม (5 ระบบ)
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-xs font-light text-white/90">
             ระบบจะพาไปยังพอร์ทัลตามบทบาทสิทธิ์ของคุณโดยอัตโนมัติ
           </p>
         </div>
+        <div className="p-7 sm:p-8">
 
         {error && (
           <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -91,12 +90,16 @@ export function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="login-email"
+              className="mb-1.5 block text-sm font-medium text-slate-700"
+            >
               อีเมลผู้ใช้งาน
             </label>
             <div className="relative">
               <Mail className="pointer-events-none absolute top-3 left-3.5 h-4 w-4 text-slate-400" />
               <input
+                id="login-email"
                 type="email"
                 required
                 value={email}
@@ -108,12 +111,16 @@ export function LoginPage() {
           </div>
 
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="login-password"
+              className="mb-1.5 block text-sm font-medium text-slate-700"
+            >
               รหัสผ่าน
             </label>
             <div className="relative">
               <Lock className="pointer-events-none absolute top-3 left-3.5 h-4 w-4 text-slate-400" />
               <input
+                id="login-password"
                 type="password"
                 required
                 value={password}
@@ -127,7 +134,7 @@ export function LoginPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-teal-600 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:opacity-60"
+            className="w-full rounded-full bg-[#29977B] py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-[#008D59] disabled:opacity-60"
           >
             {submitting ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
           </button>
@@ -165,11 +172,12 @@ export function LoginPage() {
           ยังไม่มีบัญชีเครือข่าย?{' '}
           <Link
             to="/iam/register"
-            className="font-semibold text-teal-700 hover:underline"
+            className="font-semibold text-[#29977B] hover:text-[#008D59] hover:underline"
           >
             ลงทะเบียนใหม่
           </Link>
         </p>
+        </div>
       </div>
     </div>
   );

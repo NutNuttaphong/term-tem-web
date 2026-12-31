@@ -19,6 +19,8 @@ interface RegisterResult {
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
+  loggedOutExplicitly: boolean;
+  clearLogoutFlag: () => void;
   login: (email: string, password: string) => Promise<User>;
   register: (payload: {
     email: string;
@@ -28,7 +30,9 @@ interface AuthContextValue {
     specialtyDimension?: Dimension;
     areaCode?: string;
     district?: string;
+    province?: string;
     organization?: string;
+    pdpaAccepted?: boolean;
   }) => Promise<RegisterResult>;
   logout: () => void;
 }
@@ -38,46 +42,72 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(Boolean(getStoredToken()));
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loggedOutExplicitly, setLoggedOutExplicitly] = useState<boolean>(false);
 
+  const clearLogoutFlag = useCallback(() => {
+    setLoggedOutExplicitly(false);
+  }, []);
+
+  // POT-V2-001: Always register auth-expired & cross-tab storage listeners unconditionally
   useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
-    let active = true;
-    authApi
-      .me()
-      .then((profile) => {
-        if (active) setUser(profile);
-      })
-      .catch(() => {
-        setStoredToken(null);
-        if (active) setUser(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
     const handleAuthExpired = () => {
+      setLoggedOutExplicitly(false);
       setStoredToken(null);
       setUser(null);
       queryClient.clear();
     };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'termtem_access_token' && !e.newValue) {
+        setUser(null);
+        queryClient.clear();
+      }
+    };
     window.addEventListener('termtem-auth-expired', handleAuthExpired);
-
+    window.addEventListener('storage', handleStorage);
     return () => {
-      active = false;
       window.removeEventListener('termtem-auth-expired', handleAuthExpired);
+      window.removeEventListener('storage', handleStorage);
     };
   }, [queryClient]);
+
+  // Initial session hydration (supports both stored access token and HttpOnly refresh cookie)
+  useEffect(() => {
+    let active = true;
+    const token = getStoredToken();
+
+    const hydrate = async () => {
+      try {
+        if (token) {
+          const profile = await authApi.me();
+          if (active) setUser(profile);
+        } else {
+          // Attempt silent refresh from HttpOnly cookie if access token was cleared
+          const refreshed = await authApi.refresh();
+          if (active && refreshed.accessToken) {
+            setStoredToken(refreshed.accessToken);
+            setUser(refreshed.user);
+          }
+        }
+      } catch {
+        setStoredToken(null);
+        if (active) setUser(null);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const login = useCallback(
     async (email: string, password: string) => {
       const res = await authApi.login({ email, password });
       queryClient.clear();
+      setLoggedOutExplicitly(false);
       setStoredToken(res.accessToken);
       setUser(res.user);
       return res.user;
@@ -94,11 +124,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       specialtyDimension?: Dimension;
       areaCode?: string;
       district?: string;
+      province?: string;
       organization?: string;
+      pdpaAccepted?: boolean;
     }): Promise<RegisterResult> => {
       const res = await authApi.register(payload);
       if (!res.pendingApproval && res.accessToken) {
         queryClient.clear();
+        setLoggedOutExplicitly(false);
         setStoredToken(res.accessToken);
         setUser(res.user);
       }
@@ -108,6 +141,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    void authApi.logout().catch(() => undefined);
+    setLoggedOutExplicitly(true);
     setStoredToken(null);
     setUser(null);
     queryClient.clear();
@@ -115,8 +150,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient]);
 
   const value = useMemo(
-    () => ({ user, loading, login, register, logout }),
-    [user, loading, login, register, logout],
+    () => ({
+      user,
+      loading,
+      loggedOutExplicitly,
+      clearLogoutFlag,
+      login,
+      register,
+      logout,
+    }),
+    [
+      user,
+      loading,
+      loggedOutExplicitly,
+      clearLogoutFlag,
+      login,
+      register,
+      logout,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

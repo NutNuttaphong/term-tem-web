@@ -1,23 +1,42 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Plus, Search, ShieldAlert, X } from 'lucide-react';
-import { beneficiariesApi, usersApi, ApiError } from '../../api/client';
+import { ChevronLeft, ChevronRight, Plus, Search, ShieldAlert, X } from 'lucide-react';
+import { beneficiariesApi, familyApi, usersApi, ApiError } from '../../api/client';
 import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
 import { CaseStatusBadge, RiskBadge } from '../../components/Badges';
 import { DataTable } from '../../components/DataTable';
-import type { Beneficiary, CaseStatus, RiskLevel } from '../../types/domain';
+import {
+  getLocalTodayIso,
+  type Beneficiary,
+  type CaseStatus,
+  type RiskLevel,
+} from '../../types/domain';
 
 export function CasesPage() {
   const { user } = useAuth();
   const toast = useToast();
   const queryClient = useQueryClient();
 
+  const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
-  const [riskLevel, setRiskLevel] = useState<RiskLevel | ''>('');
+  const [riskLevel, setRiskLevel] = useState<RiskLevel | 'UNASSESSED' | ''>('');
   const [status, setStatus] = useState<CaseStatus | ''>('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [modalOpen, setModalOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, riskLevel, status, pageSize]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -48,16 +67,27 @@ export function CasesPage() {
     user?.role === 'CASE_WORKER' ||
     user?.role === 'VOLUNTEER';
 
-  const { data: cases = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ['beneficiaries', search, riskLevel, status],
-    queryFn: () => beneficiariesApi.list({ search, riskLevel, status }),
+  const { data: pagedCases, isLoading, isError, refetch } = useQuery({
+    queryKey: ['beneficiaries', search, riskLevel, status, page, pageSize],
+    queryFn: () =>
+      beneficiariesApi.listPaginated({ search, riskLevel, status, page, pageSize }),
   });
+
+  const cases = pagedCases?.items ?? [];
+  const meta = pagedCases?.meta;
 
   const { data: guardians = [] } = useQuery({
     queryKey: ['guardians'],
     queryFn: usersApi.guardians,
     enabled: canCreate && modalOpen,
     staleTime: 60_000,
+  });
+
+  const { data: areas = [] } = useQuery({
+    queryKey: ['public-areas'],
+    queryFn: familyApi.publicAreas,
+    enabled: canCreate && modalOpen,
+    staleTime: 5 * 60_000,
   });
 
   const createMutation = useMutation({
@@ -97,6 +127,7 @@ export function CasesPage() {
     createMutation.mutate({
       ...form,
       nickname: form.nickname || undefined,
+      nationalId: form.nationalId.trim() || undefined,
       guardianUserId: form.guardianUserId || undefined,
       summary: form.summary || undefined,
     });
@@ -132,8 +163,8 @@ export function CasesPage() {
           <Search className="pointer-events-none absolute top-2.5 left-3.5 h-4 w-4 text-slate-400" />
           <input
             type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             placeholder="ค้นหาชื่อ ชื่อเล่น รหัสเคส หรืออำเภอ..."
             className="w-full rounded-xl border border-slate-300 py-2 pr-4 pl-10 text-sm focus:border-teal-600 focus:outline-none"
           />
@@ -141,10 +172,13 @@ export function CasesPage() {
         <div className="sm:col-span-3">
           <select
             value={riskLevel}
-            onChange={(e) => setRiskLevel(e.target.value as RiskLevel | '')}
+            onChange={(e) =>
+              setRiskLevel(e.target.value as RiskLevel | 'UNASSESSED' | '')
+            }
             className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
           >
             <option value="">ทุกระดับความเสี่ยง</option>
+            <option value="UNASSESSED">รอประเมินรอบแรก</option>
             <option value="CRITICAL">วิกฤตเร่งด่วน</option>
             <option value="HIGH">เสี่ยงสูง</option>
             <option value="MEDIUM">เฝ้าระวัง</option>
@@ -183,9 +217,16 @@ export function CasesPage() {
         </div>
       ) : (
         <DataTable<Beneficiary>
+          compact
+          verticalAlign="middle"
+          hidePagination
           data={cases}
           rowKey={(item) => item.id}
-          exportFilename="termtem-beneficiaries-pdpa-masked"
+          exportFilename={
+            user?.role === 'ADMIN' || user?.role === 'CASE_WORKER'
+              ? 'termtem-beneficiaries-pdpa-masked'
+              : undefined
+          }
           emptyMessage="ไม่พบข้อมูลเคสตามเงื่อนไขที่ค้นหา"
           columns={[
             {
@@ -198,24 +239,24 @@ export function CasesPage() {
             },
             {
               key: 'name',
-              header: 'เด็ก / เยาวชน',
+              header: 'เด็ก / เยาวชน (PDPA)',
               sortValue: (item) => item.fullName,
-              csvValue: (item) => item.fullName,
+              csvValue: (item) => `${item.fullName} (${item.nationalIdMask})`,
               render: (item) => (
                 <div>
-                  <div className="font-semibold text-slate-900">{item.fullName}</div>
-                  {item.nickname && (
-                    <div className="text-xs text-slate-500">ชื่อเล่น: {item.nickname}</div>
-                  )}
+                  <div className="font-semibold text-slate-900">
+                    {item.fullName}
+                    {item.nickname && (
+                      <span className="ml-1 text-xs font-normal text-slate-500">
+                        ({item.nickname})
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500">
+                    บัตร: {item.nationalIdMask}
+                  </div>
                 </div>
               ),
-            },
-            {
-              key: 'nid',
-              header: 'เลขบัตร (PDPA)',
-              cellClassName: 'font-mono text-xs text-slate-600 whitespace-nowrap',
-              csvValue: (item) => item.nationalIdMask,
-              render: (item) => item.nationalIdMask,
             },
             {
               key: 'area',
@@ -225,7 +266,7 @@ export function CasesPage() {
               render: (item) => (
                 <div className="text-xs">
                   <div className="font-medium text-slate-800">
-                    อ.{item.district} จ.{item.province}
+                    อ.{item.district} ({item.areaCode})
                   </div>
                   <div className="text-slate-500">{item.guardianName}</div>
                 </div>
@@ -235,8 +276,19 @@ export function CasesPage() {
               key: 'risk',
               header: 'ความเสี่ยง',
               sortValue: (item) => item.riskLevel,
-              csvValue: (item) => item.riskLevel,
-              render: (item) => <RiskBadge level={item.riskLevel} />,
+              csvValue: (item) =>
+                (item._count?.assessments ?? item.assessments?.length ?? 0) > 0
+                  ? item.riskLevel
+                  : 'UNASSESSED',
+              render: (item) => (
+                <RiskBadge
+                  level={item.riskLevel}
+                  assessed={
+                    (item._count?.assessments ?? item.assessments?.length ?? 0) >
+                    0
+                  }
+                />
+              ),
             },
             {
               key: 'status',
@@ -259,7 +311,7 @@ export function CasesPage() {
                   >
                     แฟ้ม 360°
                   </Link>
-                  {canCreate && (
+                  {canCreate && item.status !== 'CLOSED' && (
                     <Link
                       to={`/cases/${item.id}/assess`}
                       state={{ from: '/cases' }}
@@ -272,6 +324,64 @@ export function CasesPage() {
               ),
             },
           ]}
+          footer={
+            meta ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/50 px-4 py-2.5 text-xs text-slate-600">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>
+                    แสดง{' '}
+                    <strong className="text-slate-900">
+                      {cases.length === 0
+                        ? 0
+                        : (meta.page - 1) * meta.pageSize + 1}
+                      –{(meta.page - 1) * meta.pageSize + cases.length}
+                    </strong>{' '}
+                    จาก <strong className="text-slate-900">{meta.total}</strong>{' '}
+                    เคส
+                  </span>
+                  <span className="text-slate-300">|</span>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>แสดงต่อหน้า</span>
+                    <select
+                      aria-label="จำนวนเคสต่อหน้าจากเซิร์ฟเวอร์"
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                    >
+                      <option value={10}>10</option>
+                      <option value={20}>20</option>
+                      <option value={50}>50</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={meta.page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    ก่อนหน้า
+                  </button>
+                  <span className="px-2 font-medium text-slate-700">
+                    หน้า {meta.page} / {meta.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={meta.page >= meta.totalPages}
+                    onClick={() =>
+                      setPage((p) => Math.min(meta.totalPages, p + 1))
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    ถัดไป
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : undefined
+          }
         />
       )}
 
@@ -323,6 +433,7 @@ export function CasesPage() {
                   </label>
                   <input
                     required
+                    minLength={2}
                     value={form.fullName}
                     onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
@@ -350,7 +461,7 @@ export function CasesPage() {
                   <input
                     type="date"
                     required
-                    max={new Date().toISOString().slice(0, 10)}
+                    max={getLocalTodayIso()}
                     value={form.birthDate}
                     onChange={(e) => setForm({ ...form, birthDate: e.target.value })}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
@@ -358,15 +469,14 @@ export function CasesPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    เลขบัตรประชาชน (จะถูก Mask) *
+                    เลขบัตรประชาชน (ไม่บังคับ — จะถูก Mask อัตโนมัติ)
                   </label>
                   <input
-                    required
-                    minLength={4}
+                    minLength={form.nationalId.trim() ? 4 : undefined}
                     value={form.nationalId}
                     onChange={(e) => setForm({ ...form, nationalId: e.target.value })}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    placeholder="1349900123456"
+                    placeholder="กรอกหรือไม่กรอกก็ได้ (เช่น 1349900123456)"
                   />
                 </div>
               </div>
@@ -374,14 +484,40 @@ export function CasesPage() {
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    รหัสพื้นที่ *
+                    พื้นที่คุ้มครอง *
                   </label>
-                  <input
-                    required
-                    value={form.areaCode}
-                    onChange={(e) => setForm({ ...form, areaCode: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
+                  {areas.length > 0 ? (
+                    <select
+                      required
+                      disabled={user?.role === 'VOLUNTEER'}
+                      value={form.areaCode}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const found = areas.find((a) => a.areaCode === code);
+                        setForm({
+                          ...form,
+                          areaCode: code,
+                          district: found?.district ?? form.district,
+                          province: found?.province ?? form.province,
+                        });
+                      }}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100"
+                    >
+                      {areas.map((a) => (
+                        <option key={a.id} value={a.areaCode}>
+                          ต.{a.subdistrict} ({a.areaCode})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      required
+                      disabled={user?.role === 'VOLUNTEER'}
+                      value={form.areaCode}
+                      onChange={(e) => setForm({ ...form, areaCode: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -389,9 +525,10 @@ export function CasesPage() {
                   </label>
                   <input
                     required
+                    disabled={user?.role === 'VOLUNTEER'}
                     value={form.district}
                     onChange={(e) => setForm({ ...form, district: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                   />
                 </div>
                 <div>
@@ -400,9 +537,10 @@ export function CasesPage() {
                   </label>
                   <input
                     required
+                    disabled={user?.role === 'VOLUNTEER'}
                     value={form.province}
                     onChange={(e) => setForm({ ...form, province: e.target.value })}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                   />
                 </div>
               </div>
@@ -414,6 +552,7 @@ export function CasesPage() {
                   </label>
                   <input
                     required
+                    minLength={2}
                     value={form.guardianName}
                     onChange={(e) =>
                       setForm({ ...form, guardianName: e.target.value })
@@ -427,6 +566,7 @@ export function CasesPage() {
                   </label>
                   <input
                     required
+                    minLength={4}
                     value={form.guardianPhone}
                     onChange={(e) =>
                       setForm({ ...form, guardianPhone: e.target.value })

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { AlertCircle, ArrowLeft, CheckCircle2, MessageCircleHeart } from 'lucide-react';
 import { beneficiariesApi, ApiError } from '../../api/client';
 import { RiskBadge } from '../../components/Badges';
 import { useAuth } from '../../stores/auth-context';
@@ -45,6 +45,7 @@ export function AssessmentFormPage() {
   const [livelihoodScore, setLivelihoodScore] = useState(50);
   const [healthScore, setHealthScore] = useState(70);
   const [summaryNote, setSummaryNote] = useState('');
+  const [confirmedAssessment, setConfirmedAssessment] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const { data: beneficiary, error: loadError } = useQuery({
@@ -74,7 +75,9 @@ export function AssessmentFormPage() {
       queryClient.invalidateQueries({ queryKey: ['beneficiary', id] });
       queryClient.invalidateQueries({ queryKey: ['beneficiaries'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-urgent-cases'] });
       queryClient.invalidateQueries({ queryKey: ['network-tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['network-pending-intake'] });
       queryClient.invalidateQueries({ queryKey: ['care-plans'] });
       toast.success('บันทึกแบบประเมิน 4 มิติและปรับระดับความเสี่ยงเรียบร้อยแล้ว');
       goBackToPrevious();
@@ -110,6 +113,12 @@ export function AssessmentFormPage() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!confirmedAssessment) {
+      setError(
+        'กรุณาติ๊กยืนยันว่าได้ตรวจสอบหรือลงพื้นที่ประเมินครบ 4 มิติจริงแล้วก่อนบันทึก',
+      );
+      return;
+    }
     mutation.mutate();
   };
 
@@ -123,6 +132,29 @@ export function AssessmentFormPage() {
           {loadError instanceof ApiError
             ? loadError.message
             : 'คุณไม่มีสิทธิ์ประเมินเคสนอกเขตพื้นที่รับผิดชอบ'}
+        </p>
+        <button
+          type="button"
+          onClick={goBackToPrevious}
+          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          กลับไปหน้าก่อนหน้า
+        </button>
+      </div>
+    );
+  }
+
+  if (beneficiary?.status === 'CLOSED') {
+    return (
+      <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
+        <h2 className="text-base font-bold text-slate-900">
+          เคสนี้ปิดเคสแล้ว (โหมดอ่านอย่างเดียว)
+        </h2>
+        <p className="mt-2 text-sm text-slate-600">
+          เคส {beneficiary.caseCode} ({beneficiary.fullName}) อยู่ในสถานะปิดเคสแล้ว
+          จึงไม่สามารถบันทึกแบบประเมิน 4 มิติเพิ่มเติมได้
+          หากต้องการประเมินใหม่กรุณาเปิดสถานะเคสกลับเป็น "กำลังช่วยเหลือ" ในหน้าแฟ้ม 360° ก่อน
         </p>
         <button
           type="button"
@@ -180,6 +212,27 @@ export function AssessmentFormPage() {
               : 'กรอกคะแนนประเมิน 0–100 (คะแนนสูง = คุณภาพชีวิตดี / ความเสี่ยงต่ำ)'}
           </p>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900">
+        <div className="flex items-start gap-2.5">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <p className="font-semibold">
+              หน้านี้ใช้สำหรับบันทึกผลประเมินภาวะคุกคาม 4 มิติหลังลงพื้นที่/สัมภาษณ์จริง
+            </p>
+            <p className="mt-0.5 text-amber-800">
+              หากต้องการเพียงส่งข้อความสอบถามที่อยู่หรือนัดหมายเยี่ยมบ้านกับผู้ปกครอง กรุณาใช้ช่องแชทประสานงานแทน เพื่อไม่ให้ระบบคำนวณระดับความเสี่ยงคลาดเคลื่อน
+            </p>
+          </div>
+        </div>
+        <Link
+          to="/portal/network"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+        >
+          <MessageCircleHeart className="h-3.5 w-3.5 text-[#008D59]" />
+          ไปหน้าคุย/นัดหมายผู้ปกครอง
+        </Link>
       </div>
 
       {error && (
@@ -258,6 +311,18 @@ export function AssessmentFormPage() {
           />
         </div>
 
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs text-slate-700">
+          <input
+            type="checkbox"
+            checked={confirmedAssessment}
+            onChange={(e) => setConfirmedAssessment(e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-teal-600"
+          />
+          <span>
+            <strong>ยืนยันการประเมินจริง:</strong> ข้าพเจ้าได้ตรวจสอบข้อมูลหรือลงพื้นที่ประเมินภาวะคุกคามของเด็กครบทั้ง 4 มิติแล้ว (ไม่ใช่เพียงการส่งข้อความนัดหมายผู้ปกครอง)
+          </span>
+        </label>
+
         <div className="flex justify-end gap-3">
           <button
             type="button"
@@ -268,8 +333,8 @@ export function AssessmentFormPage() {
           </button>
           <button
             type="submit"
-            disabled={mutation.isPending}
-            className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-teal-700 disabled:opacity-60"
+            disabled={mutation.isPending || !confirmedAssessment}
+            className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <CheckCircle2 className="h-4 w-4" />
             {mutation.isPending ? 'กำลังบันทึก...' : 'บันทึกผลประเมิน 4 มิติ'}

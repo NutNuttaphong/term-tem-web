@@ -3,9 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Building2,
+  Download,
   MapPinPlus,
   Megaphone,
+  Printer,
   ShieldCheck,
+  Wallet,
 } from 'lucide-react';
 import { ApiError, districtApi } from '../../api/client';
 import { DimensionBadge, ScoreBar } from '../../components/Badges';
@@ -13,13 +16,20 @@ import { DataTable } from '../../components/DataTable';
 import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
 import {
+  buildDistrictExecutiveCsv,
+  triggerCsvDownload,
+} from '../../utils/executive-report';
+import {
   AREA_STATUS_LABELS,
   CONSTRAINT_LEVEL_LABELS,
   CONSTRAINT_STATUS_LABELS,
   DIMENSION_META,
   formatThaiDate,
+  formatThb,
   NEWS_CATEGORY_LABELS,
   type AreaStatus,
+  type Dimension,
+  type EmergencyBudget,
   type NewsCategory,
   type PolicyConstraint,
   type ProtectionArea,
@@ -63,6 +73,7 @@ export function DistrictPortalPage() {
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ['district-overview'] });
       queryClient.invalidateQueries({ queryKey: ['province-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['public-areas'] });
       setAreaCode('');
       setSubdistrict('');
       toast.success(`เปิดพื้นที่คุ้มครองเด็ก ต.${created.subdistrict} (${created.areaCode}) แล้ว`);
@@ -89,6 +100,26 @@ export function DistrictPortalPage() {
     onError: (err) => {
       toast.error(
         err instanceof ApiError ? err.message : 'ไม่สามารถอัปเดตสถานะพื้นที่ได้',
+      );
+    },
+  });
+
+  const updateNewsMutation = useMutation({
+    mutationFn: ({ id, published }: { id: string; published: boolean }) =>
+      districtApi.updateNews(id, { published }),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ['district-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['family-portal'] });
+      queryClient.invalidateQueries({ queryKey: ['public-news'] });
+      toast.success(
+        updated.published
+          ? `เปิดเผยแพร่ข่าว "${updated.title}" แล้ว`
+          : `ซ่อนประกาศ "${updated.title}" จากหน้าสาธารณะแล้ว`,
+      );
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : 'ไม่สามารถอัปเดตสถานะข่าวได้',
       );
     },
   });
@@ -190,15 +221,43 @@ export function DistrictPortalPage() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-3xl bg-gradient-to-r from-amber-600 to-orange-600 p-6 text-white shadow-sm">
+      <div className="tt-hero-gradient rounded-2xl border-b-4 border-[#E26A00] p-6 text-white tt-card-shadow">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-block rounded-full bg-white/20 px-3 py-0.5 text-xs font-semibold">
             ระบบที่ 4 • ผู้บริหารระดับ ท้องถิ่น อำเภอ (นายกฯ, นายอำเภอ, ผอ.รพ., สสอ.)
           </span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-black/15 px-3 py-0.5 text-xs">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Anonymized Analytics (PDPA Safe)
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/15 px-3 py-0.5 text-xs">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Anonymized Analytics (PDPA Safe)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const scopeLabel = user?.district
+                  ? `อ.${user.district}`
+                  : 'ทุกอำเภอในเครือข่าย';
+                const csv = buildDistrictExecutiveCsv(data, scopeLabel);
+                triggerCsvDownload(
+                  csv,
+                  `termtem-district-report-${new Date().toISOString().slice(0, 10)}.csv`,
+                );
+                toast.success('ส่งออกรายงานผู้บริหารระดับอำเภอ (Excel CSV) เรียบร้อยแล้ว');
+              }}
+              className="no-print inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-1 text-xs font-medium text-teal-800 shadow-xs transition hover:bg-white"
+            >
+              <Download className="h-3.5 w-3.5" />
+              ส่งออกรายงาน Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="no-print inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1 text-xs font-medium text-[#008D59] shadow-xs transition hover:bg-white/90"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              พิมพ์รายงาน (PDF)
+            </button>
+          </div>
         </div>
         <h1 className="mt-2 text-2xl font-bold">
           ศูนย์อำนวยการคุ้มครองเด็กระดับท้องถิ่นและอำเภอ
@@ -216,7 +275,8 @@ export function DistrictPortalPage() {
             {data.totals.activeOrExpandedAreas} / {data.totals.totalAreas}
           </p>
           <p className="mt-1 text-xs text-teal-700">
-            อาสาสมัครในเครือข่าย {data.totals.totalVolunteers} คน
+            อสม. ใช้งานจริง {data.totals.activeVolunteerAccounts ?? 0} คน (เป้าหมาย{' '}
+            {data.totals.totalVolunteers} คน)
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
@@ -237,7 +297,9 @@ export function DistrictPortalPage() {
         </div>
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
           <p className="text-xs text-slate-500">ข่าวสารและคลังความรู้ที่เผยแพร่</p>
-          <p className="mt-1 text-3xl font-bold text-slate-900">{data.news.length}</p>
+          <p className="mt-1 text-3xl font-bold text-slate-900">
+            {data.totals.newsCount ?? data.news.length}
+          </p>
           <p className="mt-1 text-xs text-slate-500">ส่งตรงสู่ผู้ปกครองและชุมชน</p>
         </div>
       </div>
@@ -253,47 +315,73 @@ export function DistrictPortalPage() {
 
         <form
           onSubmit={handleAreaSubmit}
-          className="grid gap-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-4 sm:grid-cols-12"
+          className="grid items-end gap-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-4 sm:grid-cols-12"
         >
-          <input
-            required
-            minLength={2}
-            value={areaCode}
-            onChange={(e) => setAreaCode(e.target.value)}
-            placeholder="รหัส เช่น UBN-05"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-2"
-          />
-          <input
-            required
-            minLength={2}
-            value={subdistrict}
-            onChange={(e) => setSubdistrict(e.target.value)}
-            placeholder="ชื่อตำบลใหม่ *"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-3"
-          />
-          <input
-            required
-            value={district}
-            onChange={(e) => setDistrict(e.target.value)}
-            placeholder="อำเภอ"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-2"
-          />
-          <input
-            type="number"
-            min={0}
-            value={targetChildren}
-            onChange={(e) => setTargetChildren(Number(e.target.value))}
-            placeholder="เด็กเป้าหมาย"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-1"
-          />
-          <input
-            type="number"
-            min={0}
-            value={volunteerCount}
-            onChange={(e) => setVolunteerCount(Number(e.target.value))}
-            placeholder="อสม."
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-2"
-          />
+          <label className="space-y-1 sm:col-span-2">
+            <span className="block text-[11px] font-semibold text-slate-700">
+              รหัสพื้นที่ *
+            </span>
+            <input
+              required
+              minLength={2}
+              value={areaCode}
+              onChange={(e) => setAreaCode(e.target.value)}
+              placeholder="เช่น UBN-05"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="block text-[11px] font-semibold text-slate-700">
+              ชื่อตำบลใหม่ *
+            </span>
+            <input
+              required
+              minLength={2}
+              value={subdistrict}
+              onChange={(e) => setSubdistrict(e.target.value)}
+              placeholder="เช่น ต.แจระแม"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="block text-[11px] font-semibold text-slate-700">
+              อำเภอ
+            </span>
+            <input
+              required
+              disabled={user?.role === 'LOCAL_EXECUTIVE'}
+              value={district}
+              onChange={(e) => setDistrict(e.target.value)}
+              placeholder="อำเภอ"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-600"
+            />
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="block text-[11px] font-semibold text-slate-700">
+              เด็กเป้าหมาย (คน)
+            </span>
+            <input
+              type="number"
+              min={0}
+              value={targetChildren}
+              onChange={(e) => setTargetChildren(Number(e.target.value))}
+              placeholder="เด็กเป้าหมาย"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+          </label>
+          <label className="space-y-1 sm:col-span-2">
+            <span className="block text-[11px] font-semibold text-slate-700">
+              เป้าหมาย อสม. (คน)
+            </span>
+            <input
+              type="number"
+              min={0}
+              value={volunteerCount}
+              onChange={(e) => setVolunteerCount(Number(e.target.value))}
+              placeholder="เป้าหมาย อสม."
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+            />
+          </label>
           <button
             type="submit"
             disabled={createAreaMutation.isPending}
@@ -329,10 +417,16 @@ export function DistrictPortalPage() {
             },
             {
               key: 'coverage',
-              header: 'กลุ่มเป้าหมาย / เครือข่าย อสม.',
+              header: 'เป้าหมาย / อสม. ใช้งานจริง',
               cellClassName: 'text-xs text-slate-700 whitespace-nowrap',
-              render: (area) =>
-                `เด็ก ${area.targetChildren} คน • อสม. ${area.volunteerCount} คน`,
+              render: (area) => (
+                <div>
+                  <div>เด็กเป้าหมาย {area.targetChildren} คน</div>
+                  <div className="text-[11px] text-teal-700">
+                    อสม. จริง {area.activeVolunteers ?? 0} / เป้า {area.volunteerCount} คน
+                  </div>
+                </div>
+              ),
             },
             {
               key: 'cases',
@@ -402,6 +496,80 @@ export function DistrictPortalPage() {
               />
             ))}
           </div>
+
+          {data.outcomeComparison &&
+            (data.outcomeComparison.evaluatedCasesCount > 0 ||
+              data.outcomeComparison.multiAssessmentCount > 0) && (
+              <div className="mt-5 border-t border-slate-100 pt-4">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-800">
+                    ผลสัมฤทธิ์ 4 มิติในพื้นที่ (รอบแรก vs. ล่าสุด — เฉพาะกลุ่มประเมินซ้ำ ≥ 2 ครั้ง)
+                  </span>
+                  <span className="text-slate-500">
+                    ประเมินซ้ำแล้ว {data.outcomeComparison.multiAssessmentCount} เคส
+                    {(data.outcomeComparison.graduatedClosedCount ?? 0) > 0 &&
+                      ` (รวมเคสปิดสำเร็จ ${data.outcomeComparison.graduatedClosedCount} เคส)`}{' '}
+                    • คะแนนดีขึ้น{' '}
+                    <strong className="text-emerald-700">
+                      {data.outcomeComparison.improvedCasesCount}
+                    </strong>{' '}
+                    เคส • ความเสี่ยงลดลง{' '}
+                    <strong className="text-sky-700">
+                      {data.outcomeComparison.riskReducedCount}
+                    </strong>{' '}
+                    เคส
+                  </span>
+                </div>
+                {data.outcomeComparison.multiAssessmentCount === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-500">
+                    ยังไม่มีเคสที่ได้รับการประเมินซ้ำครบ 2 รอบขึ้นไปในพื้นที่นี้ (มีเคสประเมินรอบแรกแล้ว {data.outcomeComparison.evaluatedCasesCount} เคส)
+                  </div>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {(
+                      [
+                        ['EDUCATION', 'education'],
+                        ['SOCIAL', 'social'],
+                        ['LIVELIHOOD', 'livelihood'],
+                        ['HEALTH', 'health'],
+                      ] as Array<[Dimension, 'education' | 'social' | 'livelihood' | 'health']>
+                    ).map(([dimKey, field]) => {
+                      const base = data.outcomeComparison!.baselineAverages[field];
+                      const curr = data.outcomeComparison!.currentAverages[field];
+                      const diff = curr - base;
+                      return (
+                        <div
+                          key={dimKey}
+                          className="rounded-xl bg-slate-50 px-3 py-2 text-xs"
+                        >
+                          <div className="font-medium text-slate-600">
+                            {DIMENSION_META[dimKey].shortLabel}
+                          </div>
+                          <div className="mt-1 flex items-baseline gap-1.5">
+                            <span className="text-slate-400">{base}</span>
+                            <span className="text-slate-300">→</span>
+                            <span className="text-base font-bold text-slate-900">
+                              {curr}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                                diff > 0
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : diff < 0
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {diff > 0 ? `+${diff}` : diff}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
 
         <DataTable<PolicyConstraint>
@@ -450,38 +618,45 @@ export function DistrictPortalPage() {
               cellClassName: 'text-right whitespace-nowrap',
               render: (c) =>
                 c.status !== 'RESOLVED' ? (
-                  <div className="inline-flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        constraintMutation.mutate({
-                          id: c.id,
-                          status: 'RESOLVED',
-                          resolutionNote: 'ผู้บริหารท้องถิ่นอนุมัติแก้ไขในระดับอำเภอแล้ว',
-                        })
-                      }
-                      className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                    >
-                      แก้ไขแล้ว
-                    </button>
-                    {c.level !== 'PROVINCE' && (
+                  c.level === 'PROVINCE' && user?.role === 'LOCAL_EXECUTIVE' ? (
+                    <span className="inline-flex rounded-full bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 ring-1 ring-violet-200">
+                      รอระดับจังหวัดพิจารณา
+                    </span>
+                  ) : (
+                    <div className="inline-flex gap-1.5">
                       <button
                         type="button"
                         onClick={() =>
                           constraintMutation.mutate({
                             id: c.id,
-                            level: 'PROVINCE',
-                            status: 'IN_REVIEW',
-                            resolutionNote: 'ส่งต่อคณะกรรมการจังหวัด (ระบบ 5)',
+                            status: 'RESOLVED',
+                            resolutionNote:
+                              'ผู้บริหารท้องถิ่นอนุมัติแก้ไขในระดับอำเภอแล้ว',
                           })
                         }
-                        className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
                       >
-                        ส่งต่อจังหวัด
-                        <ArrowUpRight className="h-3 w-3" />
+                        แก้ไขแล้ว
                       </button>
-                    )}
-                  </div>
+                      {c.level !== 'PROVINCE' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            constraintMutation.mutate({
+                              id: c.id,
+                              level: 'PROVINCE',
+                              status: 'IN_REVIEW',
+                              resolutionNote: 'ส่งต่อคณะกรรมการจังหวัด (ระบบ 5)',
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+                        >
+                          ส่งต่อจังหวัด
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  )
                 ) : (
                   <span className="text-xs font-medium text-emerald-700">ดำเนินการแล้ว</span>
                 ),
@@ -513,10 +688,11 @@ export function DistrictPortalPage() {
             <option value="LITERACY">สื่อความรอบรู้</option>
           </select>
           <input
+            disabled={user?.role === 'LOCAL_EXECUTIVE'}
             value={newsDistrict}
             onChange={(e) => setNewsDistrict(e.target.value)}
             placeholder="พื้นที่เป้าหมาย"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-2"
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs disabled:bg-slate-100 disabled:text-slate-600 sm:col-span-2"
           />
           <input
             required
@@ -584,6 +760,147 @@ export function DistrictPortalPage() {
                   <div className="font-medium text-slate-800">{item.district}</div>
                   <div>{formatThaiDate(item.publishedAt)}</div>
                 </div>
+              ),
+            },
+            {
+              key: 'published',
+              header: 'การเผยแพร่',
+              headerClassName: 'text-right',
+              cellClassName: 'text-right whitespace-nowrap',
+              render: (item) => {
+                const canToggle =
+                  user?.role !== 'LOCAL_EXECUTIVE' ||
+                  item.district === user.district;
+                return (
+                  <div className="inline-flex items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        item.published
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {item.published ? 'เผยแพร่อยู่' : 'ซ่อนประกาศ'}
+                    </span>
+                    {canToggle && (
+                      <button
+                        type="button"
+                        disabled={updateNewsMutation.isPending}
+                        onClick={() =>
+                          updateNewsMutation.mutate({
+                            id: item.id,
+                            published: !item.published,
+                          })
+                        }
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        {item.published ? 'ซ่อน' : 'เผยแพร่'}
+                      </button>
+                    )}
+                  </div>
+                );
+              },
+            },
+          ]}
+        />
+      </div>
+
+      {/* 5. District Emergency Budgets Allocated from Province (BA-W2) */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wallet className="h-5 w-5 text-amber-600" />
+            <h2 className="text-base font-bold text-slate-900">
+              5. งบประมาณและกองทุนฉุกเฉินที่จังหวัดจัดสรรให้พื้นที่
+            </h2>
+          </div>
+          <div className="text-xs text-slate-600">
+            เบิกจ่ายสะสม{' '}
+            <strong className="text-emerald-700">
+              {formatThb(data.totals.disbursedBudget ?? 0)}
+            </strong>{' '}
+            / จัดสรร{' '}
+            <strong className="text-slate-900">
+              {formatThb(data.totals.allocatedBudget ?? 0)}
+            </strong>
+          </div>
+        </div>
+
+        <DataTable<EmergencyBudget>
+          compact
+          data={data.budgets ?? []}
+          rowKey={(b) => b.id}
+          emptyMessage="ยังไม่มีรายการงบประมาณที่จัดสรรให้พื้นที่นี้"
+          columns={[
+            {
+              key: 'title',
+              header: 'รายการงบประมาณ / ยุทธศาสตร์อ้างอิง',
+              cellClassName: 'text-xs',
+              render: (b) => (
+                <div>
+                  <div className="font-semibold text-slate-900">{b.title}</div>
+                  {b.policy && (
+                    <div className="text-[11px] text-slate-500">
+                      พ.ศ. {b.policy.fiscalYear} • {b.policy.title}
+                    </div>
+                  )}
+                  {b.constraint && (
+                    <div className="text-[11px] text-violet-700">
+                      ปลดล็อกข้อจำกัด: {b.constraint.title}
+                    </div>
+                  )}
+                  {(b.targetBeneficiaries ?? 0) > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      กลุ่มเป้าหมาย: {b.targetBeneficiaries} คน
+                    </div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'district',
+              header: 'อำเภอเป้าหมาย',
+              cellClassName: 'whitespace-nowrap text-xs font-medium text-slate-700',
+              render: (b) => `อ.${b.district}`,
+            },
+            {
+              key: 'amount',
+              header: 'เบิกจ่าย / จัดสรร',
+              cellClassName: 'whitespace-nowrap text-xs',
+              render: (b) => {
+                const pct =
+                  b.allocatedAmount > 0
+                    ? Math.round((b.disbursedAmount / b.allocatedAmount) * 100)
+                    : 0;
+                return (
+                  <div className="space-y-1">
+                    <div className="font-semibold text-slate-800">
+                      {formatThb(b.disbursedAmount)} / {formatThb(b.allocatedAmount)} ({pct}%)
+                    </div>
+                    <div className="h-1.5 w-36 overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-emerald-500"
+                        style={{ width: `${Math.min(pct, 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              },
+            },
+            {
+              key: 'status',
+              header: 'สถานะงบ',
+              cellClassName: 'whitespace-nowrap text-xs font-semibold',
+              render: (b) => (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] ${
+                    b.status === 'DISBURSED'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : 'bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {b.status === 'DISBURSED' ? 'เบิกจ่ายครบแล้ว' : 'อนุมัติแล้ว'}
+                </span>
               ),
             },
           ]}

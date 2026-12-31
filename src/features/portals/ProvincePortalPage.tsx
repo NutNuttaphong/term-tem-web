@@ -1,15 +1,31 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Landmark, ShieldCheck, Wallet } from 'lucide-react';
+import {
+  AlertTriangle,
+  Download,
+  Landmark,
+  Printer,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react';
 import { ApiError, districtApi, provinceApi } from '../../api/client';
 import { DimensionBadge } from '../../components/Badges';
 import { DataTable } from '../../components/DataTable';
+import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
 import {
+  buildProvinceExecutiveCsv,
+  triggerCsvDownload,
+} from '../../utils/executive-report';
+import {
+  CONSTRAINT_LEVEL_LABELS,
   CONSTRAINT_SEVERITY_LABELS,
   CONSTRAINT_STATUS_LABELS,
+  DIMENSION_META,
   formatThb,
+  getCurrentThaiFiscalYear,
   type BudgetStatus,
+  type Dimension,
   type EmergencyBudget,
   type PolicyConstraint,
   type ProvinceOverview,
@@ -19,17 +35,24 @@ import {
 type DistrictComparisonRow = ProvinceOverview['districtComparison'][number];
 
 export function ProvincePortalPage() {
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const toast = useToast();
 
+  const currentFy = getCurrentThaiFiscalYear();
+  const fyOptions = [currentFy - 2, currentFy - 1, currentFy, currentFy + 1, currentFy + 2];
+  const [policyFiscalYear, setPolicyFiscalYear] = useState(currentFy);
   const [policyTitle, setPolicyTitle] = useState('');
   const [policyObjective, setPolicyObjective] = useState('');
 
   const [budgetPolicyId, setBudgetPolicyId] = useState('');
+  const [budgetConstraintId, setBudgetConstraintId] = useState('');
   const [budgetDistrict, setBudgetDistrict] = useState('เมืองอุบลราชธานี');
   const [budgetTitle, setBudgetTitle] = useState('');
   const [budgetAmount, setBudgetAmount] = useState(250000);
+  const [budgetTargetChildren, setBudgetTargetChildren] = useState(0);
   const [isEmergency, setIsEmergency] = useState(true);
+  const [constraintScope, setConstraintScope] = useState<'PROVINCE' | 'ALL'>('ALL');
   const [disburseDrafts, setDisburseDrafts] = useState<Record<string, string>>({});
 
   const { data, isLoading, isError, refetch } = useQuery({
@@ -40,7 +63,7 @@ export function ProvincePortalPage() {
   const policyMutation = useMutation({
     mutationFn: () =>
       provinceApi.createPolicy({
-        fiscalYear: 2569,
+        fiscalYear: policyFiscalYear,
         title: policyTitle,
         dimension: 'ALL',
         objective: policyObjective,
@@ -58,18 +81,42 @@ export function ProvincePortalPage() {
     },
   });
 
+  const updatePolicyMutation = useMutation({
+    mutationFn: ({
+      id,
+      status,
+    }: {
+      id: string;
+      status: 'DRAFT' | 'ACTIVE' | 'COMPLETED';
+    }) => provinceApi.updatePolicy(id, { status }),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ['province-overview'] });
+      toast.success(`อัปเดตสถานะนโยบาย "${updated.title}" แล้ว`);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof ApiError ? err.message : 'ไม่สามารถอัปเดตสถานะนโยบายได้',
+      );
+    },
+  });
+
   const budgetMutation = useMutation({
     mutationFn: (policyId: string) =>
       provinceApi.createBudget({
         policyId,
+        constraintId: budgetConstraintId || undefined,
         district: budgetDistrict,
         title: budgetTitle,
         allocatedAmount: budgetAmount,
+        targetBeneficiaries: budgetTargetChildren > 0 ? budgetTargetChildren : undefined,
         isEmergency,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['province-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['district-overview'] });
       setBudgetTitle('');
+      setBudgetConstraintId('');
+      setBudgetTargetChildren(0);
       toast.success('จัดสรรงบประมาณระดับจังหวัดเรียบร้อยแล้ว');
     },
     onError: (err) => {
@@ -161,15 +208,41 @@ export function ProvincePortalPage() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-3xl bg-gradient-to-r from-violet-700 to-indigo-700 p-6 text-white shadow-sm">
+      <div className="tt-hero-gradient rounded-2xl border-b-4 border-[#E26A00] p-6 text-white tt-card-shadow">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-block rounded-full bg-white/20 px-3 py-0.5 text-xs font-semibold">
             ระบบที่ 5 • คณะกรรมการคุ้มครองเด็ก (ผู้จัดวางและกำกับนโยบายระดับจังหวัด)
           </span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-black/15 px-3 py-0.5 text-xs">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Provincial Policy &amp; Emergency War Room
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/15 px-3 py-0.5 text-xs">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Provincial Policy &amp; Emergency War Room
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const provinceLabel = user?.province || 'อุบลราชธานี';
+                const csv = buildProvinceExecutiveCsv(data, provinceLabel);
+                triggerCsvDownload(
+                  csv,
+                  `termtem-province-report-${new Date().toISOString().slice(0, 10)}.csv`,
+                );
+                toast.success('ส่งออกรายงานยุทธศาสตร์จังหวัด (Excel CSV) เรียบร้อยแล้ว');
+              }}
+              className="no-print inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-1 text-xs font-medium text-teal-800 shadow-xs transition hover:bg-white"
+            >
+              <Download className="h-3.5 w-3.5" />
+              ส่งออกรายงาน Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="no-print inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1 text-xs font-medium text-[#008D59] shadow-xs transition hover:bg-white/90"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              พิมพ์รายงานประชุมจังหวัด (PDF)
+            </button>
+          </div>
         </div>
         <h1 className="mt-2 text-2xl font-bold">
           กระดานยุทธศาสตร์ ข้อจำกัดบริการ 4 มิติ และงบประมาณฉุกเฉินระดับจังหวัด
@@ -282,33 +355,151 @@ export function ProvincePortalPage() {
         />
       </div>
 
+      {/* V1.1: Pre-Post Outcome Analytics (Baseline vs Current on >=2 Assessments Cohort) */}
+      {data.outcomeComparison &&
+        (data.outcomeComparison.evaluatedCasesCount > 0 ||
+          data.outcomeComparison.multiAssessmentCount > 0) && (
+          <div className="rounded-2xl border border-emerald-200/80 bg-white p-5 shadow-xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  ผลสัมฤทธิ์การพัฒนาคุณภาพชีวิต 4 มิติ (ก่อนเข้าโครงการ vs. ปัจจุบัน)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  เปรียบเทียบคะแนนเฉลี่ยรอบประเมินแรก (Baseline) กับรอบล่าสุด เฉพาะกลุ่มเคสที่มีการประเมินซ้ำ ≥ 2 ครั้ง ({data.outcomeComparison.multiAssessmentCount} เคส
+                  {(data.outcomeComparison.graduatedClosedCount ?? 0) > 0
+                    ? ` • รวมเคสปิดสำเร็จ ${data.outcomeComparison.graduatedClosedCount} เคส`
+                    : ''}
+                  )
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="rounded-full bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
+                  ประเมินซ้ำแล้ว: {data.outcomeComparison.multiAssessmentCount} เคส
+                </span>
+                <span className="rounded-full bg-teal-50 px-3 py-1 font-semibold text-teal-800">
+                  คะแนนเฉลี่ยดีขึ้น: {data.outcomeComparison.improvedCasesCount} เคส
+                </span>
+                <span className="rounded-full bg-sky-50 px-3 py-1 font-semibold text-sky-800">
+                  ความเสี่ยงลดลง: {data.outcomeComparison.riskReducedCount} เคส
+                </span>
+              </div>
+            </div>
+            {data.outcomeComparison.multiAssessmentCount === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-500">
+                ยังไม่มีเคสที่ประเมินซ้ำ ≥ 2 รอบขึ้นไปในจังหวัดนี้ (มีเคสประเมินรอบแรกแล้ว {data.outcomeComparison.evaluatedCasesCount} เคส)
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {(
+                  [
+                    ['EDUCATION', 'education'],
+                    ['SOCIAL', 'social'],
+                    ['LIVELIHOOD', 'livelihood'],
+                    ['HEALTH', 'health'],
+                  ] as Array<[Dimension, 'education' | 'social' | 'livelihood' | 'health']>
+                ).map(([dimKey, field]) => {
+                  const base = data.outcomeComparison!.baselineAverages[field];
+                  const curr = data.outcomeComparison!.currentAverages[field];
+                  const diff = curr - base;
+                  return (
+                    <div
+                      key={dimKey}
+                      className="rounded-xl border border-slate-100 bg-slate-50/80 p-3.5"
+                    >
+                      <div className="text-xs font-semibold text-slate-700">
+                        {DIMENSION_META[dimKey].shortLabel}
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-2">
+                        <span className="text-xs text-slate-400">แรกเข้า {base}</span>
+                        <span className="text-slate-300">→</span>
+                        <span className="text-lg font-bold text-slate-900">{curr}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            diff > 0
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : diff < 0
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {diff > 0 ? `+${diff}` : diff}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
       {/* 2. Escalated Constraints Table */}
       <div className="space-y-3">
-        <div className="flex items-center gap-2">
-          <AlertTriangle className="h-5 w-5 text-rose-600" />
-          <h2 className="text-base font-bold text-slate-900">
-            2. ข้อจำกัดการจัดบริการ 4 มิติและมติปลดล็อกเชิงนโยบาย
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-5 w-5 text-rose-600" />
+            <h2 className="text-base font-bold text-slate-900">
+              2. ข้อจำกัดการจัดบริการ 4 มิติและมติปลดล็อกเชิงนโยบาย
+            </h2>
+          </div>
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setConstraintScope('PROVINCE')}
+              className={`rounded-lg px-3 py-1 font-semibold ${
+                constraintScope === 'PROVINCE'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              ระดับจังหวัด ({data.constraints.filter((c) => c.level === 'PROVINCE').length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setConstraintScope('ALL')}
+              className={`rounded-lg px-3 py-1 font-semibold ${
+                constraintScope === 'ALL'
+                  ? 'bg-slate-800 text-white'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              ทั้งหมดทุกอำเภอ ({data.constraints.length})
+            </button>
+          </div>
         </div>
 
         <DataTable<PolicyConstraint>
           compact
-          data={data.constraints}
+          data={
+            constraintScope === 'PROVINCE'
+              ? data.constraints.filter((c) => c.level === 'PROVINCE')
+              : data.constraints
+          }
           rowKey={(c) => c.id}
           searchPlaceholder="ค้นหาข้อจำกัด อำเภอ หรือสถานะ..."
           searchFilter={(c, q) =>
-            [c.title, c.description, c.district, c.severity, c.status].some((v) =>
+            [c.title, c.description, c.district, c.severity, c.status, c.level].some((v) =>
               v.toLowerCase().includes(q),
             )
           }
           columns={[
             {
               key: 'dim',
-              header: 'มิติ / ความรุนแรง',
+              header: 'มิติ / ระดับ',
               render: (c) => (
                 <div className="space-y-1">
                   <DimensionBadge dimension={c.dimension} />
-                  <div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        c.level === 'PROVINCE'
+                          ? 'bg-violet-100 text-violet-800'
+                          : 'bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      {CONSTRAINT_LEVEL_LABELS[c.level]}
+                    </span>
                     <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                       {CONSTRAINT_SEVERITY_LABELS[c.severity]}
                     </span>
@@ -375,13 +566,25 @@ export function ProvincePortalPage() {
           onSubmit={handlePolicySubmit}
           className="grid gap-2.5 rounded-2xl border border-slate-200/80 bg-white p-4 sm:grid-cols-12"
         >
+          <select
+            aria-label="ปีงบประมาณนโยบาย"
+            value={policyFiscalYear}
+            onChange={(e) => setPolicyFiscalYear(Number(e.target.value))}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold sm:col-span-2"
+          >
+            {fyOptions.map((fy) => (
+              <option key={fy} value={fy}>
+                ปีงบฯ {fy}
+              </option>
+            ))}
+          </select>
           <input
             required
             minLength={3}
             value={policyTitle}
             onChange={(e) => setPolicyTitle(e.target.value)}
             placeholder="ชื่อแผนยุทธศาสตร์ / มาตรการเร่งด่วน *"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-5"
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-4"
           />
           <input
             required
@@ -389,7 +592,7 @@ export function ProvincePortalPage() {
             value={policyObjective}
             onChange={(e) => setPolicyObjective(e.target.value)}
             placeholder="เป้าหมายและตัวชี้วัดความสำเร็จ *"
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-5"
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-4"
           />
           <button
             type="submit"
@@ -424,9 +627,26 @@ export function ProvincePortalPage() {
             },
             {
               key: 'status',
-              header: 'สถานะ',
-              cellClassName: 'whitespace-nowrap text-xs font-semibold text-emerald-700',
-              render: (p) => (p.status === 'ACTIVE' ? 'บังคับใช้' : p.status),
+              header: 'สถานะนโยบาย',
+              cellClassName: 'whitespace-nowrap text-xs',
+              render: (p) => (
+                <select
+                  aria-label={`สถานะนโยบาย ${p.title}`}
+                  disabled={updatePolicyMutation.isPending}
+                  value={p.status}
+                  onChange={(e) =>
+                    updatePolicyMutation.mutate({
+                      id: p.id,
+                      status: e.target.value as 'DRAFT' | 'ACTIVE' | 'COMPLETED',
+                    })
+                  }
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+                >
+                  <option value="DRAFT">ฉบับร่าง</option>
+                  <option value="ACTIVE">บังคับใช้</option>
+                  <option value="COMPLETED">สิ้นสุดแผน</option>
+                </select>
+              ),
             },
           ]}
         />
@@ -475,7 +695,7 @@ export function ProvincePortalPage() {
             type="number"
             required
             min={1000}
-            step={1000}
+            step={1}
             value={budgetAmount}
             onChange={(e) => setBudgetAmount(Number(e.target.value))}
             aria-label="วงเงินจัดสรร (บาท)"
@@ -497,6 +717,28 @@ export function ProvincePortalPage() {
           >
             + จัดสรร
           </button>
+          <select
+            aria-label="เชื่อมโยงข้อจำกัดเชิงนโยบาย (ไม่บังคับ)"
+            value={budgetConstraintId}
+            onChange={(e) => setBudgetConstraintId(e.target.value)}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-8"
+          >
+            <option value="">-- เชื่อมโยงข้อจำกัดเชิงนโยบายที่จะปลดล็อก (ไม่บังคับ) --</option>
+            {data.constraints.map((c) => (
+              <option key={c.id} value={c.id}>
+                [{CONSTRAINT_LEVEL_LABELS[c.level]} • อ.{c.district}] {c.title}
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min={0}
+            step={1}
+            value={budgetTargetChildren || ''}
+            onChange={(e) => setBudgetTargetChildren(Number(e.target.value) || 0)}
+            placeholder="กลุ่มเป้าหมาย (จำนวนเด็ก)"
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:col-span-4"
+          />
         </form>
 
         <DataTable<EmergencyBudget>
@@ -505,21 +747,35 @@ export function ProvincePortalPage() {
           rowKey={(b) => b.id}
           searchPlaceholder="ค้นหารายการงบประมาณ หรืออำเภอ..."
           searchFilter={(b, q) =>
-            [b.title, b.district, b.status].some((v) => v.toLowerCase().includes(q))
+            [b.title, b.district, b.status, b.constraint?.title]
+              .filter(Boolean)
+              .some((v) => v!.toLowerCase().includes(q))
           }
           columns={[
             {
               key: 'title',
-              header: 'รายการงบประมาณ',
+              header: 'รายการงบประมาณ / ข้อจำกัดที่ปลดล็อก',
               cellClassName: 'text-xs',
               render: (b) => (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {b.isEmergency && (
-                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                      ฉุกเฉิน
-                    </span>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {b.isEmergency && (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                        ฉุกเฉิน
+                      </span>
+                    )}
+                    <span className="font-semibold text-slate-900">{b.title}</span>
+                  </div>
+                  {b.constraint && (
+                    <div className="text-[11px] text-violet-700">
+                      ปลดล็อกข้อจำกัด: {b.constraint.title}
+                    </div>
                   )}
-                  <span className="font-semibold text-slate-900">{b.title}</span>
+                  {(b.targetBeneficiaries ?? 0) > 0 && (
+                    <div className="text-[11px] text-slate-500">
+                      กลุ่มเป้าหมาย: {b.targetBeneficiaries} คน
+                    </div>
+                  )}
                 </div>
               ),
             },
@@ -557,9 +813,9 @@ export function ProvincePortalPage() {
                   <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                     <input
                       type="number"
-                      min={0}
+                      min={b.disbursedAmount}
                       max={b.allocatedAmount}
-                      step={1000}
+                      step={1}
                       aria-label={`ยอดเบิกจ่าย ${b.title}`}
                       value={disburseDrafts[b.id] ?? String(b.disbursedAmount)}
                       onChange={(e) =>
@@ -574,10 +830,28 @@ export function ProvincePortalPage() {
                       type="button"
                       disabled={updateBudgetMutation.isPending}
                       onClick={() => {
-                        const amount = Number(
-                          disburseDrafts[b.id] ?? b.disbursedAmount,
-                        );
-                        if (Number.isNaN(amount) || amount < 0) return;
+                        const raw = disburseDrafts[b.id] ?? String(b.disbursedAmount);
+                        const amount = Number(raw);
+                        if (raw.trim() === '' || Number.isNaN(amount)) {
+                          toast.error('กรุณากรอกจำนวนเงินเบิกจ่ายให้ถูกต้อง');
+                          return;
+                        }
+                        if (amount < 0) {
+                          toast.error('ยอดเบิกจ่ายต้องไม่ติดลบ');
+                          return;
+                        }
+                        if (amount < b.disbursedAmount) {
+                          toast.error(
+                            `ไม่สามารถปรับลดยอดเบิกจ่ายสะสมต่ำกว่า ${formatThb(b.disbursedAmount)} ได้`,
+                          );
+                          return;
+                        }
+                        if (amount > b.allocatedAmount) {
+                          toast.error(
+                            `ยอดเบิกจ่ายต้องไม่เกินวงเงินที่จัดสรร (${formatThb(b.allocatedAmount)})`,
+                          );
+                          return;
+                        }
                         updateBudgetMutation.mutate({
                           id: b.id,
                           disbursedAmount: amount,

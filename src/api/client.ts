@@ -2,6 +2,7 @@ import type {
   AreaStatus,
   Assessment,
   AssigneeOption,
+  AttachmentCategory,
   AuditLogEntry,
   Beneficiary,
   BudgetStatus,
@@ -9,10 +10,14 @@ import type {
   CarePlanFeedback,
   CarePlanItem,
   CarePlanItemStatus,
+  CaseAttachment,
+  CaseCoordinationsResponse,
   CaseStatus,
   ConstraintLevel,
   ConstraintSeverity,
   ConstraintStatus,
+  ConversationFilter,
+  ConversationsResponse,
   CoordinationLog,
   DashboardSummary,
   Dimension,
@@ -21,10 +26,14 @@ import type {
   EscortStatus,
   GuardianOption,
   NewsCategory,
+  NotificationItem,
+  PaginatedCarePlansResponse,
+  PaginatedResponse,
   PolicyConstraint,
   ProtectionArea,
   ProtectionNews,
   ProvinceOverview,
+  PublicAreaOption,
   RiskLevel,
   ServiceEscort,
   StrategicPolicy,
@@ -58,13 +67,80 @@ export class ApiError extends Error {
   }
 }
 
+let inflightRefresh: Promise<string | null> | null = null;
+
+async function performSingleRefresh(
+  staleToken: string | null,
+): Promise<string | null> {
+  // BUG-V2-002: If another tab already refreshed while we waited for the lock, reuse its new token
+  const current = getStoredToken();
+  if (current && current !== staleToken) {
+    return current;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      signal:
+        typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(10_000)
+          : undefined,
+    });
+    if (!res.ok) {
+      // One more check in case another tab completed rotation concurrently
+      const fallback = getStoredToken();
+      if (fallback && fallback !== staleToken) {
+        return fallback;
+      }
+      return null;
+    }
+    const data = (await res.json()) as { accessToken?: string };
+    if (!data.accessToken) return null;
+    setStoredToken(data.accessToken);
+    return data.accessToken;
+  } catch {
+    return null;
+  }
+}
+
+async function trySilentRefresh(
+  staleToken: string | null,
+): Promise<string | null> {
+  if (!inflightRefresh) {
+    inflightRefresh = (async () => {
+      try {
+        const locks =
+          typeof navigator !== 'undefined' && 'locks' in navigator && navigator.locks
+            ? navigator.locks
+            : null;
+        if (locks) {
+          return await locks.request('termtem-auth-refresh', () =>
+            performSingleRefresh(staleToken),
+          );
+        }
+        return await performSingleRefresh(staleToken);
+      } finally {
+        inflightRefresh = null;
+      }
+    })();
+  }
+  return inflightRefresh;
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
+  allowRetryRefresh = true,
 ): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers);
-  if (!headers.has('Content-Type') && options.body) {
+  if (
+    !headers.has('Content-Type') &&
+    options.body &&
+    !(options.body instanceof FormData)
+  ) {
     headers.set('Content-Type', 'application/json');
   }
   if (token) {
@@ -80,11 +156,25 @@ async function request<T>(
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
+    credentials: 'include',
     headers,
     signal: options.signal ?? timeoutSignal,
   });
 
   if (!response.ok) {
+    const isAuthRoute =
+      path.startsWith('/auth/login') ||
+      path.startsWith('/auth/register') ||
+      path.startsWith('/auth/refresh') ||
+      path.startsWith('/auth/logout');
+
+    if (response.status === 401 && allowRetryRefresh && !isAuthRoute) {
+      const nextToken = await trySilentRefresh(token);
+      if (nextToken) {
+        return request<T>(path, options, false);
+      }
+    }
+
     let message = `เกิดข้อผิดพลาด (${response.status})`;
     try {
       const payload = (await response.json()) as {
@@ -98,12 +188,7 @@ async function request<T>(
     } catch {
       // Keep default error message
     }
-    if (
-      response.status === 401 &&
-      token &&
-      !path.startsWith('/auth/login') &&
-      !path.startsWith('/auth/register')
-    ) {
+    if (response.status === 401 && !isAuthRoute) {
       setStoredToken(null);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('termtem-auth-expired'));
@@ -133,7 +218,9 @@ export const authApi = {
     specialtyDimension?: Dimension;
     areaCode?: string;
     district?: string;
+    province?: string;
     organization?: string;
+    pdpaAccepted?: boolean;
   }) =>
     request<{ pendingApproval: boolean; accessToken: string | null; user: User }>(
       '/auth/register',
@@ -144,16 +231,49 @@ export const authApi = {
     ),
 
   me: () => request<User>('/auth/me'),
+
+  changePassword: (payload: { currentPassword: string; newPassword: string }) =>
+    request<{ ok: boolean; message: string }>('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  refresh: () =>
+    request<{ accessToken: string; user: User }>('/auth/refresh', {
+      method: 'POST',
+    }),
+
+  logout: () =>
+    request<{ ok: boolean }>('/auth/logout', {
+      method: 'POST',
+    }),
 };
 
 export const dashboardApi = {
   summary: () => request<DashboardSummary>('/dashboard/summary'),
+
+  urgentCases: (params?: {
+    q?: string;
+    riskLevel?: 'CRITICAL' | 'HIGH' | '';
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.q?.trim()) query.set('q', params.q.trim());
+    if (params?.riskLevel) query.set('riskLevel', params.riskLevel);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const qs = query.toString();
+    return request<PaginatedResponse<DashboardSummary['urgentCases'][number]>>(
+      `/dashboard/urgent-cases${qs ? `?${qs}` : ''}`,
+    );
+  },
 };
 
 export const beneficiariesApi = {
   list: (params?: {
     search?: string;
-    riskLevel?: RiskLevel | '';
+    riskLevel?: RiskLevel | 'UNASSESSED' | '';
     status?: CaseStatus | '';
   }) => {
     const query = new URLSearchParams();
@@ -164,13 +284,31 @@ export const beneficiariesApi = {
     return request<Beneficiary[]>(`/beneficiaries${qs ? `?${qs}` : ''}`);
   },
 
+  listPaginated: (params: {
+    search?: string;
+    riskLevel?: RiskLevel | 'UNASSESSED' | '';
+    status?: CaseStatus | '';
+    page: number;
+    pageSize: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.riskLevel) query.set('riskLevel', params.riskLevel);
+    if (params.status) query.set('status', params.status);
+    query.set('page', String(params.page));
+    query.set('pageSize', String(params.pageSize));
+    return request<PaginatedResponse<Beneficiary>>(
+      `/beneficiaries?${query.toString()}`,
+    );
+  },
+
   detail: (id: string) => request<Beneficiary>(`/beneficiaries/${id}`),
 
   create: (payload: {
     fullName: string;
     nickname?: string;
     birthDate: string;
-    nationalId: string;
+    nationalId?: string;
     areaCode: string;
     district: string;
     province: string;
@@ -190,6 +328,8 @@ export const beneficiariesApi = {
     payload: Partial<{
       riskLevel: RiskLevel;
       status: CaseStatus;
+      closeReason: string;
+      forceClose: boolean;
       guardianName: string;
       guardianPhone: string;
       guardianUserId: string;
@@ -198,6 +338,39 @@ export const beneficiariesApi = {
   ) =>
     request<Beneficiary>(`/beneficiaries/${id}`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  assignMember: (
+    id: string,
+    payload: { userId: string; roleInCase?: 'LEAD' | 'SUPPORT' },
+  ) =>
+    request<{
+      id: string;
+      roleInCase: string;
+      user: {
+        id: string;
+        fullName: string;
+        role: UserRole;
+        organization: string;
+        specialtyDimension?: Dimension | null;
+      };
+    }>(`/beneficiaries/${id}/assignments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  removeMember: (id: string, userId: string) =>
+    request<{ ok: boolean }>(`/beneficiaries/${id}/assignments/${userId}`, {
+      method: 'DELETE',
+    }),
+
+  transferArea: (
+    id: string,
+    payload: { targetAreaCode: string; transferNote?: string },
+  ) =>
+    request<Beneficiary>(`/beneficiaries/${id}/transfer`, {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
 
@@ -215,10 +388,90 @@ export const beneficiariesApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listAttachments: (id: string) =>
+    request<CaseAttachment[]>(`/beneficiaries/${id}/attachments`),
+
+  uploadAttachment: (
+    id: string,
+    payload: { file: File; category: AttachmentCategory; note?: string },
+  ) => {
+    const form = new FormData();
+    form.append('file', payload.file);
+    form.append('category', payload.category);
+    if (payload.note?.trim()) {
+      form.append('note', payload.note.trim());
+    }
+    return request<CaseAttachment>(`/beneficiaries/${id}/attachments`, {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  downloadAttachment: async (
+    id: string,
+    attachmentId: string,
+    originalName: string,
+  ) => {
+    const doFetch = async (allowRetry: boolean): Promise<Blob> => {
+      const token = getStoredToken();
+      const headers = new Headers();
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      const res = await fetch(
+        `${API_BASE_URL}/beneficiaries/${id}/attachments/${attachmentId}/download`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+        },
+      );
+      if (!res.ok) {
+        if (res.status === 401 && allowRetry) {
+          const next = await trySilentRefresh(token);
+          if (next) return doFetch(false);
+        }
+        throw new ApiError(`ไม่สามารถดาวน์โหลดไฟล์ได้ (${res.status})`, res.status);
+      }
+      return res.blob();
+    };
+
+    const blob = await doFetch(true);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = originalName || 'document';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  deleteAttachment: (id: string, attachmentId: string) =>
+    request<{ ok: boolean }>(`/beneficiaries/${id}/attachments/${attachmentId}`, {
+      method: 'DELETE',
+    }),
 };
 
 export const carePlansApi = {
   list: () => request<CarePlan[]>('/care-plans'),
+
+  listPaginated: (params: {
+    search?: string;
+    dimension?: Dimension | '';
+    status?: CarePlanItemStatus | '';
+    page: number;
+    pageSize: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.dimension) query.set('dimension', params.dimension);
+    if (params.status) query.set('status', params.status);
+    query.set('page', String(params.page));
+    query.set('pageSize', String(params.pageSize));
+    return request<PaginatedCarePlansResponse>(
+      `/care-plans?${query.toString()}`,
+    );
+  },
 
   create: (
     beneficiaryId: string,
@@ -261,10 +514,35 @@ export const familyApi = {
       '/family/my-cases',
     ),
 
+  registerChild: (payload: {
+    fullName: string;
+    nickname?: string;
+    birthDate: string;
+    nationalId?: string;
+    areaCode?: string;
+    district?: string;
+    province?: string;
+    guardianPhone: string;
+    concernNote?: string;
+  }) =>
+    request<Beneficiary>('/family/cases', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   submitSelfCheck: (beneficiaryId: string, concernNote: string) =>
     request<CoordinationLog>(`/family/cases/${beneficiaryId}/self-check`, {
       method: 'POST',
       body: JSON.stringify({ concernNote }),
+    }),
+
+  updateContact: (
+    beneficiaryId: string,
+    payload: { guardianPhone?: string; nickname?: string },
+  ) =>
+    request<Beneficiary>(`/family/cases/${beneficiaryId}/contact`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
 
   submitPlanFeedback: (
@@ -280,6 +558,8 @@ export const familyApi = {
     request<ProtectionNews[]>(
       `/knowledge${category ? `?category=${category}` : ''}`,
     ),
+
+  publicAreas: () => request<PublicAreaOption[]>('/areas/public'),
 };
 
 // System 2: Social Network
@@ -312,6 +592,47 @@ export const networkApi = {
       body: JSON.stringify(payload),
     }),
 
+  conversations: (params?: {
+    areaCode?: string;
+    q?: string;
+    filter?: ConversationFilter;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.areaCode) query.set('areaCode', params.areaCode);
+    if (params?.q?.trim()) query.set('q', params.q.trim());
+    if (params?.filter) query.set('filter', params.filter);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const qs = query.toString();
+    return request<ConversationsResponse>(
+      `/network/conversations${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  pendingIntake: (params?: {
+    areaCode?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.areaCode) query.set('areaCode', params.areaCode);
+    if (params?.q?.trim()) query.set('q', params.q.trim());
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.pageSize) query.set('pageSize', String(params.pageSize));
+    const qs = query.toString();
+    return request<PaginatedResponse<Beneficiary>>(
+      `/network/pending-intake${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  caseCoordinations: (beneficiaryId: string, limit = 50) =>
+    request<CaseCoordinationsResponse>(
+      `/beneficiaries/${beneficiaryId}/coordinations?limit=${limit}`,
+    ),
+
   createEscort: (
     carePlanItemId: string,
     payload: { servicePlace: string; scheduledAt: string; barrierNote?: string },
@@ -328,6 +649,11 @@ export const networkApi = {
     request<ServiceEscort>(`/escorts/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  escalateEscort: (id: string) =>
+    request<PolicyConstraint>(`/escorts/${id}/escalate`, {
+      method: 'POST',
     }),
 };
 
@@ -403,6 +729,20 @@ export const districtApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  updateNews: (
+    id: string,
+    payload: {
+      title?: string;
+      content?: string;
+      category?: NewsCategory;
+      published?: boolean;
+    },
+  ) =>
+    request<ProtectionNews>(`/news/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 };
 
 // System 5: Provincial Committee
@@ -420,11 +760,27 @@ export const provinceApi = {
       body: JSON.stringify(payload),
     }),
 
+  updatePolicy: (
+    id: string,
+    payload: {
+      title?: string;
+      dimension?: string;
+      objective?: string;
+      status?: 'DRAFT' | 'ACTIVE' | 'COMPLETED';
+    },
+  ) =>
+    request<StrategicPolicy>(`/province/policies/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   createBudget: (payload: {
     policyId: string;
+    constraintId?: string;
     district: string;
     title: string;
     allocatedAmount: number;
+    targetBeneficiaries?: number;
     isEmergency?: boolean;
   }) =>
     request<EmergencyBudget>('/province/budgets', {
@@ -451,11 +807,22 @@ export const usersApi = {
 
   updateAccess: (
     id: string,
-    payload: { role?: UserRole; status?: UserStatus; areaCode?: string },
+    payload: {
+      role?: UserRole;
+      status?: UserStatus;
+      areaCode?: string;
+      district?: string;
+    },
   ) =>
     request<User>(`/users/${id}/status`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  resetPassword: (id: string, newPassword: string) =>
+    request<{ ok: boolean; message: string }>(`/users/${id}/reset-password`, {
+      method: 'PATCH',
+      body: JSON.stringify({ newPassword }),
     }),
 };
 
@@ -468,4 +835,21 @@ export const auditApi = {
     const qs = q.toString();
     return request<AuditLogEntry[]>(`/audit-logs${qs ? `?${qs}` : ''}`);
   },
+};
+
+export const notificationsApi = {
+  list: (limit = 20) =>
+    request<{ items: NotificationItem[]; unreadCount: number }>(
+      `/notifications?limit=${limit}`,
+    ),
+
+  markRead: (id: string) =>
+    request<NotificationItem>(`/notifications/${id}/read`, {
+      method: 'PATCH',
+    }),
+
+  markAllRead: () =>
+    request<{ updatedCount: number }>('/notifications/read-all', {
+      method: 'PATCH',
+    }),
 };

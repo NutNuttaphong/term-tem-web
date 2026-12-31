@@ -99,8 +99,8 @@ export function FourDimensionRadar({
         {previousPts && (
           <polygon
             points={toPolygonAttr(previousPts)}
-            fill="rgba(245, 158, 11, 0.14)"
-            stroke="#d97706"
+            fill="rgba(226, 106, 0, 0.14)"
+            stroke="#E26A00"
             strokeWidth="2"
             strokeDasharray="4 3"
           />
@@ -109,8 +109,8 @@ export function FourDimensionRadar({
         {/* Current assessment polygon */}
         <polygon
           points={toPolygonAttr(currentPts)}
-          fill="rgba(13, 148, 136, 0.22)"
-          stroke="#0d9488"
+          fill="rgba(59, 171, 128, 0.22)"
+          stroke="#29977B"
           strokeWidth="2.5"
         />
 
@@ -121,7 +121,7 @@ export function FourDimensionRadar({
             cx={pt.x}
             cy={pt.y}
             r="4"
-            fill="#0f766e"
+            fill="#008D59"
             stroke="#ffffff"
             strokeWidth="1.5"
           />
@@ -164,12 +164,12 @@ export function FourDimensionRadar({
 
       <div className="mt-1 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-600">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-teal-600" />
+          <span className="h-2.5 w-2.5 rounded-full bg-[#29977B]" />
           {currentLabel}
         </span>
         {previousPts && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full border border-amber-600 bg-amber-200" />
+            <span className="h-2.5 w-2.5 rounded-full border border-[#E26A00] bg-[#E26A00]/20" />
             {previousLabel}
           </span>
         )}

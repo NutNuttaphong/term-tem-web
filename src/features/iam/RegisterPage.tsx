@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
-import { AlertCircle, CheckCircle2, Clock, HeartHandshake } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock } from 'lucide-react';
+import { TermTemLogo } from '../../components/TermTemLogo';
 import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
-import { ApiError } from '../../api/client';
+import { ApiError, familyApi } from '../../api/client';
 import {
   getDefaultRouteForRole,
   type Dimension,
@@ -33,14 +35,36 @@ export function RegisterPage() {
     useState<Dimension>('SOCIAL');
   const [areaCode, setAreaCode] = useState('UBN-01');
   const [district, setDistrict] = useState('เมืองอุบลราชธานี');
+  const [province, setProvince] = useState('อุบลราชธานี');
   const [organization, setOrganization] = useState('');
+  const [pdpaAccepted, setPdpaAccepted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingSuccess, setPendingSuccess] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const { data: areas = [] } = useQuery({
+    queryKey: ['public-areas'],
+    queryFn: familyApi.publicAreas,
+    staleTime: 5 * 60_000,
+  });
+
+  const handleSelectArea = (nextCode: string) => {
+    setAreaCode(nextCode);
+    const matched = areas.find((a) => a.areaCode === nextCode);
+    if (matched) {
+      setDistrict(matched.district);
+      setProvince(matched.province);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!pdpaAccepted) {
+      setError('กรุณายืนยันความยินยอมนโยบายคุ้มครองข้อมูลส่วนบุคคล (PDPA) ก่อนลงทะเบียน');
+      return;
+    }
 
     const parsed = registerSchema.safeParse({
       fullName,
@@ -64,9 +88,17 @@ export function RegisterPage() {
         role,
         specialtyDimension:
           role === 'CASE_WORKER' ? specialtyDimension : undefined,
-        areaCode: parsed.data.areaCode || undefined,
-        district: parsed.data.district || undefined,
+        areaCode:
+          role === 'PROVINCIAL_COMMITTEE'
+            ? 'UBN-PROV'
+            : parsed.data.areaCode || undefined,
+        district:
+          role === 'PROVINCIAL_COMMITTEE'
+            ? 'ทุกอำเภอ'
+            : parsed.data.district || undefined,
+        province: province.trim() || undefined,
         organization: parsed.data.organization || undefined,
+        pdpaAccepted: true,
       });
 
       if (result.pendingApproval) {
@@ -117,22 +149,20 @@ export function RegisterPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-teal-50 via-slate-50 to-amber-50/40 p-4">
-      <div className="w-full max-w-lg rounded-3xl border border-slate-200/80 bg-white p-7 shadow-xl shadow-slate-900/5 sm:p-8">
-        <div className="mb-6 text-center">
-          <Link
-            to="/iam/landing"
-            className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-600 text-white"
-          >
-            <HeartHandshake className="h-6 w-6" />
+    <div className="flex min-h-screen items-center justify-center bg-[#F3F5FA] p-4">
+      <div className="tt-card-shadow w-full max-w-lg overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
+        <div className="tt-hero-gradient px-7 py-6 text-center text-white">
+          <Link to="/iam/landing" className="inline-block">
+            <TermTemLogo variant="card" className="px-4 py-3" />
           </Link>
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="mt-3 text-2xl font-bold">
             ลงทะเบียนเครือข่ายเติมเต็ม
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-xs font-light text-white/90">
             เลือกบทบาทใน 5 ระบบนิเวศคุ้มครองเด็ก
           </p>
         </div>
+        <div className="p-7 sm:p-8">
 
         {error && (
           <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
@@ -143,10 +173,14 @@ export function RegisterPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">
+            <label
+              htmlFor="reg-fullname"
+              className="mb-1 block text-sm font-medium text-slate-700"
+            >
               ชื่อ-นามสกุล
             </label>
             <input
+              id="reg-fullname"
               type="text"
               required
               minLength={2}
@@ -159,10 +193,14 @@ export function RegisterPage() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="reg-email"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
                 อีเมล
               </label>
               <input
+                id="reg-email"
                 type="email"
                 required
                 value={email}
@@ -172,10 +210,14 @@ export function RegisterPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="reg-password"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
                 รหัสผ่าน (อย่างน้อย 8 ตัวอักษร)
               </label>
               <input
+                id="reg-password"
                 type="password"
                 required
                 minLength={8}
@@ -189,10 +231,14 @@ export function RegisterPage() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="reg-role"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
                 บทบาทใน 5 ระบบ
               </label>
               <select
+                id="reg-role"
                 value={role}
                 onChange={(e) =>
                   setRole(e.target.value as Exclude<UserRole, 'ADMIN'>)
@@ -207,25 +253,48 @@ export function RegisterPage() {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
-                รหัสพื้นที่ปฏิบัติงาน
+              <label
+                htmlFor="reg-area"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
+                พื้นที่คุ้มครอง / เขตปฏิบัติงาน
               </label>
-              <input
-                type="text"
-                value={areaCode}
-                onChange={(e) => setAreaCode(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
-                placeholder="UBN-01"
-              />
+              {areas.length > 0 ? (
+                <select
+                  id="reg-area"
+                  value={areaCode}
+                  onChange={(e) => handleSelectArea(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm focus:border-[#29977B] focus:outline-none"
+                >
+                  {areas.map((a) => (
+                    <option key={a.id} value={a.areaCode}>
+                      ต.{a.subdistrict} อ.{a.district} ({a.areaCode})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="reg-area"
+                  type="text"
+                  value={areaCode}
+                  onChange={(e) => setAreaCode(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
+                  placeholder="UBN-01"
+                />
+              )}
             </div>
           </div>
 
           {role === 'CASE_WORKER' && (
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
+              <label
+                htmlFor="reg-specialty"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
                 มิติวิชาชีพที่รับผิดชอบ (สำหรับทีมผู้ให้บริการ 4 มิติ)
               </label>
               <select
+                id="reg-specialty"
                 value={specialtyDimension}
                 onChange={(e) =>
                   setSpecialtyDimension(e.target.value as Dimension)
@@ -241,36 +310,82 @@ export function RegisterPage() {
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
+            {role === 'PROVINCIAL_COMMITTEE' ? (
+              <div>
+                <label
+                  htmlFor="reg-province"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  จังหวัดที่รับผิดชอบ (ครอบคลุมทุกอำเภอ)
+                </label>
+                <input
+                  id="reg-province"
+                  type="text"
+                  required
+                  value={province}
+                  onChange={(e) => setProvince(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
+                  placeholder="เช่น อุบลราชธานี"
+                />
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="reg-district"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  อำเภอที่ปฏิบัติงาน
+                </label>
+                <input
+                  id="reg-district"
+                  type="text"
+                  value={district}
+                  onChange={(e) => setDistrict(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
+                  placeholder="เช่น เมืองอุบลราชธานี / วารินชำราบ"
+                />
+              </div>
+            )}
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
-                อำเภอที่ปฏิบัติงาน
+              <label
+                htmlFor="reg-org"
+                className="mb-1 block text-sm font-medium text-slate-700"
+              >
+                {role === 'GUARDIAN'
+                  ? 'ความสัมพันธ์กับบุตรหลาน (ไม่บังคับ)'
+                  : 'หน่วยงาน / ชุมชน'}
               </label>
               <input
-                type="text"
-                value={district}
-                onChange={(e) => setDistrict(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
-                placeholder="เช่น เมืองอุบลราชธานี / วารินชำราบ"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">
-                หน่วยงาน / ชุมชน
-              </label>
-              <input
+                id="reg-org"
                 type="text"
                 value={organization}
                 onChange={(e) => setOrganization(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-teal-600 focus:outline-none"
-                placeholder="เช่น รพ.สต. ในเมือง / อปท. / พมจ."
+                placeholder={
+                  role === 'GUARDIAN'
+                    ? 'เช่น มารดา / บิดา / ยาย / ผู้ปกครอง'
+                    : 'เช่น รพ.สต. ในเมือง / อปท. / พมจ.'
+                }
               />
             </div>
           </div>
 
+          <label className="flex items-start gap-2.5 rounded-xl border border-teal-200/80 bg-teal-50/60 p-3 text-xs leading-relaxed text-slate-700">
+            <input
+              type="checkbox"
+              checked={pdpaAccepted}
+              onChange={(e) => setPdpaAccepted(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#29977B] focus:ring-[#29977B]"
+            />
+            <span>
+              ข้าพเจ้ายินยอมให้ระบบเติมเต็มเก็บรวบรวมและประมวลผลข้อมูลส่วนบุคคลเพื่อการคุ้มครองเด็กและพัฒนาคุณภาพชีวิต 4 มิติ ตามนโยบาย <strong>PDPA (เวอร์ชัน 1.0)</strong>
+            </span>
+          </label>
+
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-teal-600 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-700 disabled:opacity-60"
+            className="w-full rounded-full bg-[#29977B] py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-[#008D59] disabled:opacity-60"
           >
             {submitting ? 'กำลังสร้างบัญชี...' : 'ลงทะเบียน'}
           </button>
@@ -280,11 +395,12 @@ export function RegisterPage() {
           มีบัญชีอยู่แล้ว?{' '}
           <Link
             to="/iam/login"
-            className="font-semibold text-teal-700 hover:underline"
+            className="font-semibold text-[#29977B] hover:text-[#008D59] hover:underline"
           >
             เข้าสู่ระบบ
           </Link>
         </p>
+        </div>
       </div>
     </div>
   );

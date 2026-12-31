@@ -1,28 +1,50 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { AlertOctagon, ClipboardList } from 'lucide-react';
-import { ApiError, carePlansApi, districtApi } from '../../api/client';
+import {
+  AlertOctagon,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardList,
+  FilePlus2,
+} from 'lucide-react';
+import {
+  ApiError,
+  beneficiariesApi,
+  carePlansApi,
+  districtApi,
+} from '../../api/client';
 import {
   DimensionBadge,
   PlanItemStatusBadge,
+  RiskBadge,
 } from '../../components/Badges';
 import { DataTable } from '../../components/DataTable';
 import { useAuth } from '../../stores/auth-context';
 import { useToast } from '../../stores/toast-context';
 import {
+  CASE_STATUS_LABELS,
   CONSTRAINT_LEVEL_LABELS,
   CONSTRAINT_SEVERITY_LABELS,
   CONSTRAINT_STATUS_LABELS,
   DIMENSION_META,
   formatThaiDate,
   getNextActionSummary,
+  getOverdueDays,
   type CarePlanItem,
+  type CaseStatus,
   type ConstraintSeverity,
   type Dimension,
   type PolicyConstraint,
   type RiskLevel,
 } from '../../types/domain';
+
+const RISK_PRIORITY: Record<RiskLevel, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+};
 
 interface ProviderJosRow extends CarePlanItem {
   hasGuardianFeedback: boolean;
@@ -34,6 +56,7 @@ interface ProviderJosRow extends CarePlanItem {
     district: string;
     province: string;
     riskLevel: RiskLevel;
+    status?: CaseStatus;
   };
 }
 
@@ -42,7 +65,12 @@ export function ProvidersPortalPage() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [activeDim, setActiveDim] = useState<Dimension | 'ALL'>('ALL');
-  const [onlyMine, setOnlyMine] = useState(false);
+  const [onlyMine, setOnlyMine] = useState(
+    () => user?.role === 'CASE_WORKER',
+  );
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
+  const hasAutoFallbackRun = useRef(false);
+  const userTouchedFilters = useRef(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [dimension, setDimension] = useState<Dimension>('HEALTH');
@@ -50,9 +78,19 @@ export function ProvidersPortalPage() {
   const [district, setDistrict] = useState(user?.district || 'เมืองอุบลราชธานี');
   const [reportedOk, setReportedOk] = useState(false);
 
-  const { data: plans = [], isError: plansError, refetch: refetchPlans } = useQuery({
+  const {
+    data: plans = [],
+    isSuccess: plansLoaded,
+    isError: plansError,
+    refetch: refetchPlans,
+  } = useQuery({
     queryKey: ['care-plans'],
     queryFn: carePlansApi.list,
+  });
+
+  const { data: openCases = [] } = useQuery({
+    queryKey: ['beneficiaries-awaiting-jos'],
+    queryFn: () => beneficiariesApi.list(),
   });
 
   const { data: constraints = [] } = useQuery({
@@ -88,15 +126,37 @@ export function ProvidersPortalPage() {
     },
   });
 
+  const casesAwaitingPlan = useMemo(
+    () =>
+      openCases
+        .filter(
+          (c) =>
+            c.status !== 'CLOSED' &&
+            (c._count?.assessments ?? c.assessments?.length ?? 0) > 0 &&
+            (c._count?.carePlans ?? 0) === 0,
+        )
+        .sort(
+          (a, b) =>
+            (RISK_PRIORITY[a.riskLevel] ?? 9) -
+              (RISK_PRIORITY[b.riskLevel] ?? 9) ||
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        ),
+    [openCases],
+  );
+
   const allItems = useMemo<ProviderJosRow[]>(
     () =>
-      plans.flatMap((p) =>
-        p.items.map((item) => ({
-          ...item,
-          hasGuardianFeedback: Boolean(p.feedbacks && p.feedbacks.length > 0),
-          beneficiary: p.beneficiary,
-        })),
-      ),
+      plans
+        .filter((p) => p.beneficiary?.status !== 'CLOSED')
+        .flatMap((p) =>
+          p.items
+            .filter((item) => item.status !== 'DONE')
+            .map((item) => ({
+              ...item,
+              hasGuardianFeedback: Boolean(p.feedbacks && p.feedbacks.length > 0),
+              beneficiary: p.beneficiary,
+            })),
+        ),
     [plans],
   );
 
@@ -108,6 +168,28 @@ export function ProvidersPortalPage() {
     [allItems, user?.id],
   );
 
+  // BA Rule 2.1: If CASE_WORKER has 0 personal assignments on initial load, fallback to team specialty queue
+  useEffect(() => {
+    if (
+      plansLoaded &&
+      !hasAutoFallbackRun.current &&
+      !userTouchedFilters.current &&
+      user?.role === 'CASE_WORKER' &&
+      myAssignedCount === 0
+    ) {
+      hasAutoFallbackRun.current = true;
+      setOnlyMine(false);
+      if (user.specialtyDimension) {
+        setActiveDim(user.specialtyDimension);
+      }
+    }
+  }, [plansLoaded, myAssignedCount, user?.role, user?.specialtyDimension]);
+
+  const overdueCount = useMemo(
+    () => allItems.filter((i) => getOverdueDays(i.dueDate, i.status) > 0).length,
+    [allItems],
+  );
+
   const filteredItems = useMemo(() => {
     let list =
       activeDim === 'ALL'
@@ -116,8 +198,11 @@ export function ProvidersPortalPage() {
     if (onlyMine) {
       list = list.filter((i) => i.owner?.id === user?.id);
     }
+    if (onlyOverdue) {
+      list = list.filter((i) => getOverdueDays(i.dueDate, i.status) > 0);
+    }
     return list;
-  }, [allItems, activeDim, onlyMine, user?.id]);
+  }, [allItems, activeDim, onlyMine, onlyOverdue, user?.id]);
 
   const handleReportSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -143,7 +228,7 @@ export function ProvidersPortalPage() {
           </button>
         </div>
       )}
-      <div className="rounded-3xl bg-gradient-to-r from-sky-700 to-teal-700 p-6 text-white shadow-sm">
+      <div className="tt-hero-gradient rounded-2xl border-b-4 border-[#3CA4EE] p-6 text-white tt-card-shadow">
         <span className="inline-block rounded-full bg-white/20 px-3 py-0.5 text-xs font-semibold">
           ระบบที่ 3 • ทีมผู้ให้บริการ 4 มิติ (ครู, พยาบาล, ฝ่ายพัฒนาฯ)
         </span>
@@ -155,55 +240,262 @@ export function ProvidersPortalPage() {
         </p>
       </div>
 
-      {/* 1. Interdisciplinary JOS Table List */}
+      {/* 0. Cases Assessed (ACTIVE & MONITORING) but Awaiting First JOS Plan */}
+      <div className="tt-card-shadow rounded-2xl border border-sky-200/80 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {casesAwaitingPlan.length > 0 ? (
+              <FilePlus2 className="h-5 w-5 text-sky-600" />
+            ) : (
+              <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+            )}
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                เคสที่ประเมิน 4 มิติแล้ว — รอจัดทำแผนพัฒนาคุณภาพชีวิต (JOS) (
+                {casesAwaitingPlan.length} เคส)
+              </h2>
+              <p className="text-xs text-slate-500">
+                {casesAwaitingPlan.length > 0
+                  ? 'เคสเปิด (กำลังช่วยเหลือ / ติดตามต่อเนื่อง) ที่ผ่านการประเมินภาวะคุกคามแล้วแต่ยังไม่มีแผนบริการรายปี เรียงตามความเร่งด่วน'
+                  : 'เคสที่ประเมิน 4 มิติแล้วทั้งหมดในพื้นที่ มีแผนพัฒนาคุณภาพชีวิต (JOS) ครบถ้วนแล้ว'}
+              </p>
+            </div>
+          </div>
+          {casesAwaitingPlan.length > 6 && (
+            <Link
+              to="/cases"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+            >
+              ดูทั้งหมดในทะเบียนเคส
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          )}
+        </div>
+        {casesAwaitingPlan.length > 0 && (
+          <div className="mt-3 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {casesAwaitingPlan.slice(0, 6).map((c) => (
+              <div
+                key={c.id}
+                className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-mono font-bold text-teal-700">
+                      {c.caseCode}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          c.status === 'ACTIVE'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {CASE_STATUS_LABELS[c.status]}
+                      </span>
+                      <RiskBadge level={c.riskLevel} assessed />
+                    </div>
+                  </div>
+                  <div className="mt-1 font-semibold text-slate-900">
+                    {c.fullName}
+                  </div>
+                  <div className="text-slate-500">
+                    อ.{c.district} ({c.areaCode})
+                  </div>
+                </div>
+                <Link
+                  to={`/cases/${c.id}`}
+                  state={{ from: '/portal/providers' }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700"
+                >
+                  เปิดแฟ้มสร้างแผน JOS
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 1. Personal Open Action Queue (Separate from full /plans catalog) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ClipboardList className="h-5 w-5 text-sky-600" />
-            <h2 className="text-base font-bold text-slate-900">
-              1. รายการงานจัดบริการร่วม (JOS) แยกตามวิชาชีพ 4 มิติ
-            </h2>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                1. คิวงานบริการที่กำลังค้างดำเนินการ (Action Queue)
+              </h2>
+              <p className="text-xs text-slate-500">
+                โฟกัสเฉพาะกิจกรรมที่ยังไม่เสร็จสิ้น — สำหรับตารางแผนรายปีทั้งหมดไปที่หน้าแผน JOS
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/plans"
+              className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+            >
+              ตารางแผน JOS ทั้งระบบ
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
+              <input
+                type="checkbox"
+                checked={onlyMine}
+                onChange={(e) => {
+                  userTouchedFilters.current = true;
+                  setOnlyMine(e.target.checked);
+                }}
+                className="h-3.5 w-3.5 rounded border-amber-400 text-amber-600"
+              />
+              งานที่มอบหมายให้ฉัน ({myAssignedCount})
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800">
+              <input
+                type="checkbox"
+                checked={onlyOverdue}
+                onChange={(e) => {
+                  userTouchedFilters.current = true;
+                  setOnlyOverdue(e.target.checked);
+                }}
+                className="h-3.5 w-3.5 rounded border-rose-300 text-rose-600"
+              />
+              เลยกำหนด SLA ({overdueCount})
+            </label>
+            {(onlyMine || onlyOverdue || activeDim !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  userTouchedFilters.current = true;
+                  setActiveDim('ALL');
+                  setOnlyMine(false);
+                  setOnlyOverdue(false);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                ล้างตัวกรอง
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {user?.specialtyDimension && (
             <button
               type="button"
-              onClick={() => setOnlyMine((prev) => !prev)}
+              onClick={() => {
+                userTouchedFilters.current = true;
+                const targetDim = user.specialtyDimension!;
+                if (activeDim === targetDim) {
+                  setActiveDim('ALL');
+                  return;
+                }
+                setActiveDim(targetDim);
+                // BA Rule 2.2: Avoid empty intersection if user has 0 personal tasks in specialty dim
+                const myInDim = allItems.filter(
+                  (i) => i.dimension === targetDim && i.owner?.id === user.id,
+                ).length;
+                const totalInDim = allItems.filter(
+                  (i) => i.dimension === targetDim,
+                ).length;
+                if (onlyMine && myInDim === 0 && totalInDim > 0) {
+                  setOnlyMine(false);
+                }
+              }}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                onlyMine
-                  ? 'bg-amber-600 text-white'
-                  : 'border border-amber-300 bg-amber-50 text-amber-800'
+                activeDim === user.specialtyDimension
+                  ? 'bg-sky-600 text-white'
+                  : 'border border-sky-300 bg-sky-50 text-sky-800'
               }`}
             >
-              งานที่มอบหมายให้ฉัน ({myAssignedCount})
+              มิติวิชาชีพของฉัน:{' '}
+              {DIMENSION_META[user.specialtyDimension].shortLabel} (
+              {
+                allItems.filter(
+                  (i) => i.dimension === user.specialtyDimension,
+                ).length
+              }
+              )
             </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              userTouchedFilters.current = true;
+              setActiveDim('ALL');
+            }}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+              activeDim === 'ALL'
+                ? 'bg-slate-900 text-white'
+                : 'border border-slate-200 bg-white text-slate-700'
+            }`}
+          >
+            ทุกมิติ ({allItems.length})
+          </button>
+          {(Object.keys(DIMENSION_META) as Dimension[]).map((dim) => (
             <button
+              key={dim}
               type="button"
-              onClick={() => setActiveDim('ALL')}
+              onClick={() => {
+                userTouchedFilters.current = true;
+                setActiveDim(dim);
+              }}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                activeDim === 'ALL'
-                  ? 'bg-slate-900 text-white'
+                activeDim === dim
+                  ? 'bg-teal-600 text-white'
                   : 'border border-slate-200 bg-white text-slate-700'
               }`}
             >
-              ทุกมิติ ({allItems.length})
+              {DIMENSION_META[dim].shortLabel} (
+              {allItems.filter((i) => i.dimension === dim).length})
             </button>
-            {(Object.keys(DIMENSION_META) as Dimension[]).map((dim) => (
-              <button
-                key={dim}
-                type="button"
-                onClick={() => setActiveDim(dim)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  activeDim === dim
-                    ? 'bg-teal-600 text-white'
-                    : 'border border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                {DIMENSION_META[dim].shortLabel} (
-                {allItems.filter((i) => i.dimension === dim).length})
-              </button>
-            ))}
-          </div>
+          ))}
         </div>
+
+        {filteredItems.length === 0 && allItems.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+            <span>
+              ไม่พบงานค้างตามตัวกรองที่เลือก — ระบบมีงานค้างทั้งหมด{' '}
+              <strong>{allItems.length}</strong> รายการ
+              {myAssignedCount > 0 && (
+                <>
+                  {' '}
+                  (มอบหมายให้ฉัน <strong>{myAssignedCount}</strong> รายการ)
+                </>
+              )}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {myAssignedCount > 0 && (activeDim !== 'ALL' || onlyOverdue || !onlyMine) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    userTouchedFilters.current = true;
+                    setActiveDim('ALL');
+                    setOnlyOverdue(false);
+                    setOnlyMine(true);
+                  }}
+                  className="rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white hover:bg-amber-700"
+                >
+                  แสดงงานของฉันทุกมิติ ({myAssignedCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  userTouchedFilters.current = true;
+                  setActiveDim('ALL');
+                  setOnlyMine(false);
+                  setOnlyOverdue(false);
+                }}
+                className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                แสดงงานค้างทั้งหมด ({allItems.length})
+              </button>
+            </div>
+          </div>
+        )}
 
         <DataTable<ProviderJosRow>
           compact
@@ -258,6 +550,7 @@ export function ProvidersPortalPage() {
               cellClassName: 'min-w-[200px] max-w-[260px] text-xs',
               render: (item) => {
                 const next = getNextActionSummary(item, item.hasGuardianFeedback);
+                const overdueDays = getOverdueDays(item.dueDate, item.status);
                 return (
                   <div className="space-y-1.5">
                     <div
@@ -265,8 +558,13 @@ export function ProvidersPortalPage() {
                     >
                       {next.label}
                     </div>
-                    <div className="text-[11px] text-slate-500">
-                      กำหนดส่ง: {formatThaiDate(item.dueDate)}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <span>กำหนดส่ง: {formatThaiDate(item.dueDate)}</span>
+                      {overdueDays > 0 && (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                          เลยกำหนด {overdueDays} วัน
+                        </span>
+                      )}
                     </div>
                   </div>
                 );

@@ -1,22 +1,22 @@
-import { lazy, Suspense, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+} from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './stores/auth-context';
 import { ToastProvider } from './stores/toast-context';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/AppShell';
+import { LandingPage } from './features/iam/LandingPage';
+import { LoginPage } from './features/iam/LoginPage';
+import { RegisterPage } from './features/iam/RegisterPage';
 import { getDefaultRouteForRole, type UserRole } from './types/domain';
 
-// Route-level code splitting to reduce initial JS bundle size
-const LandingPage = lazy(() =>
-  import('./features/iam/LandingPage').then((m) => ({ default: m.LandingPage })),
-);
-const LoginPage = lazy(() =>
-  import('./features/iam/LoginPage').then((m) => ({ default: m.LoginPage })),
-);
-const RegisterPage = lazy(() =>
-  import('./features/iam/RegisterPage').then((m) => ({ default: m.RegisterPage })),
-);
+// Route-level code splitting for authenticated workspaces (IAM pages stay eager for instant navigation)
 const DashboardPage = lazy(() =>
   import('./features/dashboard/DashboardPage').then((m) => ({
     default: m.DashboardPage,
@@ -91,6 +91,17 @@ function PageFallback() {
   );
 }
 
+function LogoutFlagResetter() {
+  const { pathname } = useLocation();
+  const { loggedOutExplicitly, clearLogoutFlag } = useAuth();
+  useEffect(() => {
+    if (loggedOutExplicitly && pathname === '/iam/landing') {
+      clearLogoutFlag();
+    }
+  }, [loggedOutExplicitly, pathname, clearLogoutFlag]);
+  return null;
+}
+
 function ProtectedRoute({
   children,
   roles,
@@ -98,7 +109,7 @@ function ProtectedRoute({
   children: ReactNode;
   roles?: UserRole[];
 }) {
-  const { user, loading } = useAuth();
+  const { user, loading, loggedOutExplicitly } = useAuth();
 
   if (loading) {
     return (
@@ -109,7 +120,12 @@ function ProtectedRoute({
   }
 
   if (!user) {
-    return <Navigate to="/iam/login" replace />;
+    return (
+      <Navigate
+        to={loggedOutExplicitly ? '/iam/landing' : '/iam/login'}
+        replace
+      />
+    );
   }
 
   if (roles && !roles.includes(user.role)) {
@@ -126,6 +142,7 @@ export function App() {
         <ToastProvider>
           <AuthProvider>
             <BrowserRouter>
+              <LogoutFlagResetter />
               <Suspense fallback={<PageFallback />}>
                 <Routes>
                   <Route path="/" element={<Navigate to="/iam/landing" replace />} />
@@ -198,7 +215,7 @@ export function App() {
                     path="/cases/:id"
                     element={
                       <ProtectedRoute
-                        roles={['ADMIN', 'CASE_WORKER', 'VOLUNTEER', 'GUARDIAN']}
+                        roles={['ADMIN', 'CASE_WORKER', 'VOLUNTEER']}
                       >
                         <CaseDetailPage />
                       </ProtectedRoute>

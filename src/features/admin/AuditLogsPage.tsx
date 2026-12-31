@@ -9,7 +9,7 @@ import { formatThaiDate, type AuditLogEntry } from '../../types/domain';
 export function AuditLogsPage() {
   const [actionFilter, setActionFilter] = useState('');
 
-  const { data: logs = [], isLoading } = useQuery({
+  const { data: logs = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['audit-logs'],
     queryFn: () => auditApi.list({ limit: 300 }),
   });
@@ -43,6 +43,17 @@ export function AuditLogsPage() {
       {isLoading ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
           กำลังโหลดบันทึก Audit Trail...
+        </div>
+      ) : isError ? (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center text-sm text-rose-700">
+          <p>ไม่สามารถโหลดบันทึก Audit Trail ได้ กรุณาลองใหม่อีกครั้ง</p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-3 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+          >
+            ลองโหลดใหม่
+          </button>
         </div>
       ) : (
         <DataTable<AuditLogEntry>
@@ -81,7 +92,7 @@ export function AuditLogsPage() {
             {
               key: 'time',
               header: 'วัน-เวลา',
-              cellClassName: 'whitespace-nowrap text-xs text-slate-600',
+              cellClassName: 'w-[100px] whitespace-nowrap text-xs text-slate-600',
               sortValue: (row) => new Date(row.createdAt).getTime(),
               csvValue: (row) => row.createdAt,
               render: (row) => (
@@ -98,14 +109,23 @@ export function AuditLogsPage() {
             {
               key: 'actor',
               header: 'ผู้ดำเนินการ',
+              cellClassName: 'max-w-[190px]',
               sortValue: (row) => row.actor.fullName,
               csvValue: (row) => `${row.actor.fullName} (${row.actor.email})`,
               render: (row) => (
-                <div className="text-xs">
-                  <div className="font-semibold text-slate-900">
+                <div className="min-w-0 text-xs">
+                  <div
+                    className="truncate font-semibold text-slate-900"
+                    title={row.actor.fullName}
+                  >
                     {row.actor.fullName}
                   </div>
-                  <div className="mb-1 text-slate-500">{row.actor.email}</div>
+                  <div
+                    className="mb-1 truncate text-[11px] text-slate-500"
+                    title={row.actor.email}
+                  >
+                    {row.actor.email}
+                  </div>
                   <RoleBadge role={row.actor.role} />
                 </div>
               ),
@@ -113,11 +133,11 @@ export function AuditLogsPage() {
             {
               key: 'action',
               header: 'กิจกรรม (Action)',
-              cellClassName: 'whitespace-nowrap',
+              cellClassName: 'max-w-[165px]',
               sortValue: (row) => row.action,
               csvValue: (row) => row.action,
               render: (row) => (
-                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-800">
+                <span className="inline-block break-all rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
                   {row.action}
                 </span>
               ),
@@ -125,14 +145,16 @@ export function AuditLogsPage() {
             {
               key: 'target',
               header: 'เป้าหมาย (Target)',
-              cellClassName: 'text-xs',
+              cellClassName: 'max-w-[118px] text-xs',
               sortValue: (row) => row.targetType,
               csvValue: (row) => `${row.targetType}:${row.targetId}`,
               render: (row) => (
-                <div>
-                  <div className="font-semibold text-teal-800">{row.targetType}</div>
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-teal-800" title={row.targetType}>
+                    {row.targetType}
+                  </div>
                   <div className="font-mono text-[11px] text-slate-500">
-                    {row.targetId.slice(0, 12)}...
+                    {row.targetId.slice(0, 10)}…
                   </div>
                 </div>
               ),
@@ -140,9 +162,13 @@ export function AuditLogsPage() {
             {
               key: 'detail',
               header: 'รายละเอียดเพิ่มเติม',
-              cellClassName: 'text-xs text-slate-600',
+              cellClassName: 'min-w-[160px] max-w-[230px] break-words text-xs text-slate-600',
               csvValue: (row) => row.detail || '',
-              render: (row) => row.detail || '-',
+              render: (row) => (
+                <div className="break-all leading-snug" title={row.detail || ''}>
+                  {row.detail || '-'}
+                </div>
+              ),
             },
           ]}
         />

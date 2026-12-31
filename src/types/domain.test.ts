@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateNormalizedPercentages,
   calculatePreviewRisk,
   DIMENSION_META,
   formatThaiDate,
   getDefaultRouteForRole,
+  getHoursElapsed,
   getNextActionSummary,
+  getOverdueDays,
   RISK_LABELS,
 } from './domain';
 
@@ -98,5 +101,20 @@ describe('term-tem-web domain helpers', () => {
       true,
     );
     expect(assigned.label).toContain('น.ส.กมลวรรณ');
+  });
+
+  it('normalizes risk percentages to sum exactly to 100% (QA-N5)', () => {
+    const shares = calculateNormalizedPercentages([1, 1, 3, 0, 1]);
+    expect(shares.reduce((a, b) => a + b, 0)).toBe(100);
+    expect(shares).toEqual([17, 17, 50, 0, 16]);
+    expect(calculateNormalizedPercentages([0, 0, 0])).toEqual([0, 0, 0]);
+  });
+
+  it('calculates SLA overdue days and elapsed intake hours accurately', () => {
+    const now = new Date('2026-12-30T12:00:00Z');
+    expect(getOverdueDays('2026-12-25T00:00:00Z', 'TODO', now)).toBe(5);
+    expect(getOverdueDays('2026-12-25T00:00:00Z', 'DONE', now)).toBe(0);
+    expect(getOverdueDays('2027-01-05T00:00:00Z', 'IN_PROGRESS', now)).toBe(0);
+    expect(getHoursElapsed('2026-12-28T00:00:00Z', now)).toBe(60);
   });
 });
