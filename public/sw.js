@@ -1,10 +1,6 @@
-const CACHE_NAME = 'termtem-shell-v1';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest'];
+const CACHE_NAME = 'termtem-shell-v2';
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)),
-  );
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
@@ -21,13 +17,14 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Strict PDPA rule: NEVER cache /api/ responses; only cache static UI shell assets
+// Strict PDPA rule: NEVER cache /api/ responses; never cache SSO redirects or stale HTML hashes
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== 'GET' ||
     url.origin !== self.location.origin ||
-    url.pathname.startsWith('/api/')
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/manifest.webmanifest'
   ) {
     return;
   }
@@ -35,7 +32,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        if (response.ok) {
+        if (response.ok && !response.redirected && event.request.mode !== 'navigate') {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
@@ -44,10 +41,6 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const cached = await caches.match(event.request);
         if (cached) return cached;
-        if (event.request.mode === 'navigate') {
-          const fallback = await caches.match('/index.html');
-          if (fallback) return fallback;
-        }
         return Response.error();
       }),
   );
