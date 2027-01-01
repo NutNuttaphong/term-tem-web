@@ -38,6 +38,27 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const SESSION_HINT_KEY = 'termtem_has_session';
+
+function getHasSessionHint(): boolean {
+  try {
+    return localStorage.getItem(SESSION_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setHasSessionHint(active: boolean): void {
+  try {
+    if (active) {
+      localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
@@ -53,12 +74,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleAuthExpired = () => {
       setLoggedOutExplicitly(false);
+      setHasSessionHint(false);
       setStoredToken(null);
       setUser(null);
       queryClient.clear();
     };
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'termtem_access_token' && !e.newValue) {
+        setHasSessionHint(false);
         setUser(null);
         queryClient.clear();
       }
@@ -80,16 +103,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         if (token) {
           const profile = await authApi.me();
-          if (active) setUser(profile);
-        } else {
-          // Attempt silent refresh from HttpOnly cookie if access token was cleared
+          if (active) {
+            setHasSessionHint(true);
+            setUser(profile);
+          }
+        } else if (getHasSessionHint()) {
+          // Only attempt silent refresh when a prior active session exists (avoids 401 noise for guests)
           const refreshed = await authApi.refresh();
           if (active && refreshed.accessToken) {
             setStoredToken(refreshed.accessToken);
+            setHasSessionHint(true);
             setUser(refreshed.user);
           }
         }
       } catch {
+        setHasSessionHint(false);
         setStoredToken(null);
         if (active) setUser(null);
       } finally {
@@ -108,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await authApi.login({ email, password });
       queryClient.clear();
       setLoggedOutExplicitly(false);
+      setHasSessionHint(true);
       setStoredToken(res.accessToken);
       setUser(res.user);
       return res.user;
@@ -132,6 +161,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!res.pendingApproval && res.accessToken) {
         queryClient.clear();
         setLoggedOutExplicitly(false);
+        setHasSessionHint(true);
         setStoredToken(res.accessToken);
         setUser(res.user);
       }
@@ -143,6 +173,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     void authApi.logout().catch(() => undefined);
     setLoggedOutExplicitly(true);
+    setHasSessionHint(false);
     setStoredToken(null);
     setUser(null);
     queryClient.clear();
